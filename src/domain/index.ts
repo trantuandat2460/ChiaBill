@@ -18,3 +18,4 @@ export { qrErrorMessage, type QrError } from './qr/QrError';
 export { Tlv } from './qr/Tlv';
 export { InviteCode, type IntRandom } from './user/InviteCode';
 export { PhoneNumber } from './user/PhoneNumber';
+export { RecoveryCode, RECOVERY_CODE_BYTES, RECOVERY_CODE_LENGTH } from './user/RecoveryCode';

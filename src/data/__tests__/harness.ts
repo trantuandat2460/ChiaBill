@@ -1,9 +1,9 @@
 import { type FirebaseApp, deleteApp, initializeApp } from 'firebase/app';
-import { connectAuthEmulator, getAuth } from 'firebase/auth';
+import { connectAuthEmulator, getAuth, inMemoryPersistence, initializeAuth } from 'firebase/auth';
 import { type Firestore, connectFirestoreEmulator, getFirestore, setLogLevel, terminate } from 'firebase/firestore';
 import type { AppSnapshot } from '../AppSnapshot';
 import type { AuthUser } from '../AuthRepository';
-import { FirebaseAuthRepository } from '../FirebaseAuthRepository';
+import { FirebaseAuthRepository, type IsolatedSession } from '../FirebaseAuthRepository';
 import { FirebaseLedgerRepository } from '../FirebaseLedgerRepository';
 import type { Unsubscribe } from '../LedgerRepository';
 
@@ -11,6 +11,16 @@ import type { Unsubscribe } from '../LedgerRepository';
 setLogLevel('silent');
 const HOST = process.env.EMULATOR_HOST ?? '127.0.0.1';
 let counter = 0;
+
+/** Phiên tách riêng cho Quên mật khẩu, giống isolatedSession() trong firebase.ts. */
+function isolatedSession(): IsolatedSession {
+  const app = initializeApp({ projectId: 'demo-chiabill', apiKey: 'fake-key' }, 'reset-' + counter++);
+  const a = initializeAuth(app, { persistence: inMemoryPersistence });
+  connectAuthEmulator(a, `http://${HOST}:9099`, { disableWarnings: true });
+  const d = getFirestore(app);
+  connectFirestoreEmulator(d, HOST, 8080);
+  return { auth: a, db: d, dispose: () => deleteApp(app) };
+}
 
 /** Một người dùng = một app Firebase riêng, giống một điện thoại riêng. */
 export class Device {
@@ -29,7 +39,7 @@ export class Device {
     connectAuthEmulator(a, `http://${HOST}:9099`, { disableWarnings: true });
     this.db = getFirestore(this.app);
     connectFirestoreEmulator(this.db, HOST, 8080);
-    this.auth = new FirebaseAuthRepository(a, this.db);
+    this.auth = new FirebaseAuthRepository(a, this.db, Date.now, { isolated: isolatedSession });
     this.ledger = new FirebaseLedgerRepository(this.db);
   }
 

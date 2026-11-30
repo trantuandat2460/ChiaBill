@@ -10,6 +10,7 @@ import {
   useInboxNotifications,
 } from "@/state/notifications";
 import { Loading, SyncBanner } from "@/ui/components";
+import { RecoveryCodeModal } from "@/ui/RecoveryCodeModal";
 import { colors } from "@/ui/theme";
 
 // Mất mạng là chuyện thường trên điện thoại: SDK tự thử lại và SyncBanner đã báo cho người dùng,
@@ -17,7 +18,8 @@ import { colors } from "@/ui/theme";
 LogBox.ignoreLogs(["Could not reach Cloud Firestore backend"]);
 
 function Gate() {
-  const { authReady, userId, snapshot, syncError, slow, retry } = useApp();
+  const { authReady, userId, snapshot, syncError, slow, retry, recoveryCode, showRecoveryCode } =
+    useApp();
   useInboxNotifications(userId, snapshot);
 
   useEffect(() => {
@@ -51,6 +53,10 @@ function Gate() {
       >
         <Stack.Protected guard={!userId}>
           <Stack.Screen name="login" options={{ headerShown: false }} />
+          <Stack.Screen
+            name="forgot-password"
+            options={{ title: "Quên mật khẩu" }}
+          />
         </Stack.Protected>
         <Stack.Protected guard={!!userId}>
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
@@ -64,6 +70,10 @@ function Gate() {
         </Stack.Protected>
       </Stack>
       {banner && <SyncBanner message={banner} onRetry={retry} />}
+      <RecoveryCodeModal
+        code={userId ? recoveryCode : null}
+        onClose={() => showRecoveryCode(null)}
+      />
     </View>
   );
 }

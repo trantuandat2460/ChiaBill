@@ -7,6 +7,7 @@ Mobile app for splitting shared expenses with **zero money drift**, settling deb
 ## Features
 
 - Sign up / log in with **phone number + password**. Find people by exact phone number only.
+- **Forgot password**: sign-up shows a one-time **recovery code** (`XXXX-XXXX-XXXX-XXXX`); *Quên mật khẩu?* on the login screen takes phone + code and sets a new password. A new code can be issued from the *Tôi* tab (needs the current password; the old code stops working).
 - Groups: invite by phone number or 6-character invite code, guests (people without an account), leave / remove / delete group once everything is settled.
 - Bills: total amount split **equally** among the chosen participants, payer, category, spend date; history filterable by category, member and period.
 - **Bill from a photo**: on *Hoá đơn mới*, take or pick a photo of the paper receipt; Gemini (Firebase AI Logic) reads the total, date and shop name and fills the form. The user checks and saves; the photo is not stored.
@@ -156,6 +157,7 @@ See [architecture.md](architecture.md) for the data model and request flow, [AGE
 - **Changing the split algorithm changes old bills**, because shares are recomputed rather than stored.
 - A user's bank account fields are readable by any signed-in user who knows their uid.
 - Avatars are initials on a fixed colour; photo upload is not planned.
+- **Forgot password without the recovery code** cannot be self-served: there is no email or SMS (the account email is synthetic). An admin can set a new password with the Firebase Admin SDK (e.g. from Cloud Shell: `admin.auth().updateUser(uid, { password })`). Accounts created before this feature have no code until the user creates one in *Tôi*.
 - **Bill from a photo** needs a connection and uses an App Check *debug* token (see Firebase step 6). Gemini can misread a blurry receipt, so the filled amount is always shown for the user to check before saving.
 - Not yet run with a real banking app scanning a generated QR, and no usability sessions yet (NFR3/NFR4).
 

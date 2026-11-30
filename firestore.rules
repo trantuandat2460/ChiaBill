@@ -70,6 +70,21 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // Mã khôi phục (Quên mật khẩu): mật khẩu đã khoá AES-GCM bằng mã 80 bit người dùng giữ.
+    // Phải đọc được khi chưa đăng nhập; chỉ đọc đúng một số, không liệt kê. Chỉ chủ của số được ghi.
+    match /recovery/{phone} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if signedIn()
+        && getAfter(/databases/$(database)/documents/phones/$(phone)).data.uid == me()
+        && request.resource.data.keys().hasOnly(['v', 'nonce', 'ct', 'createdAt'])
+        && request.resource.data.v == 1
+        && request.resource.data.nonce is string && request.resource.data.nonce.size() == 24
+        && request.resource.data.ct is string && request.resource.data.ct.size() <= 1000
+        && request.resource.data.createdAt is int;
+      allow delete: if signedIn() && get(/databases/$(database)/documents/phones/$(phone)).data.uid == me();
+    }
+
     // ---------------------------------------------------------------- nhóm
 
     match /groups/{groupId} {

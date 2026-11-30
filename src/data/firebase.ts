@@ -1,9 +1,10 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { type FirebaseApp, getApp, getApps, initializeApp } from 'firebase/app';
+import { type FirebaseApp, deleteApp, getApp, getApps, initializeApp } from 'firebase/app';
 import { CustomProvider, initializeAppCheck } from 'firebase/app-check';
-import { connectAuthEmulator, getAuth, getReactNativePersistence, initializeAuth } from 'firebase/auth';
+import { getRandomBytes } from 'expo-crypto';
+import { connectAuthEmulator, getAuth, getReactNativePersistence, inMemoryPersistence, initializeAuth } from 'firebase/auth';
 import { connectFirestoreEmulator, initializeFirestore } from 'firebase/firestore';
-import { FirebaseAuthRepository } from './FirebaseAuthRepository';
+import { FirebaseAuthRepository, type IsolatedSession } from './FirebaseAuthRepository';
 import { FirebaseLedgerRepository } from './FirebaseLedgerRepository';
 import { GeminiReceiptReader } from './ReceiptReader';
 
@@ -64,6 +65,23 @@ function build() {
 const { app, auth, db } = build();
 
 export const ledgerRepository = new FirebaseLedgerRepository(db);
-export const authRepository = new FirebaseAuthRepository(auth, db);
+/** App Firebase phụ, phiên chỉ trong bộ nhớ: dùng cho Quên mật khẩu (xem FirebaseAuthRepository.resetPassword). */
+let isolatedCount = 0;
+function isolatedSession(): IsolatedSession {
+  const extra = initializeApp(config, `recovery-${++isolatedCount}`);
+  const a = initializeAuth(extra, { persistence: inMemoryPersistence });
+  const d = initializeFirestore(extra, { experimentalAutoDetectLongPolling: true });
+  if (useEmulator) {
+    const host = process.env.EXPO_PUBLIC_EMULATOR_HOST ?? 'localhost';
+    connectAuthEmulator(a, `http://${host}:9099`, { disableWarnings: true });
+    connectFirestoreEmulator(d, host, 8080);
+  }
+  return { auth: a, db: d, dispose: () => deleteApp(extra) };
+}
+
+export const authRepository = new FirebaseAuthRepository(auth, db, Date.now, {
+  random: getRandomBytes,
+  isolated: isolatedSession,
+});
 export { auth, db };
 export const receiptReader = new GeminiReceiptReader(app);

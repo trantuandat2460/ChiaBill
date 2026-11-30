@@ -1,3 +1,4 @@
+import { router } from "expo-router";
 import { useState } from "react";
 import {
   KeyboardAvoidingView,
@@ -13,7 +14,7 @@ import { Button, Field, toast } from "@/ui/components";
 import { colors } from "@/ui/theme";
 
 export default function Login() {
-  const { auth } = useApp();
+  const { auth, showRecoveryCode } = useApp();
   const [mode, setMode] = useState<"login" | "register">("login");
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
@@ -36,7 +37,11 @@ export default function Login() {
     setBusy(true);
     try {
       if (mode === "login") await auth.login(phone.trim(), password);
-      else await auth.register(name.trim(), phone.trim(), password);
+      else {
+        const r = await auth.register(name.trim(), phone.trim(), password);
+        // Hiện ở layout gốc (màn này sắp bị thay bằng các tab).
+        showRecoveryCode(r.recoveryCode);
+      }
       // AppProvider thấy đổi trạng thái đăng nhập và tự chuyển sang màn chính.
     } catch (err) {
       toast(messageForAuthError(err));
@@ -105,10 +110,24 @@ export default function Login() {
               secureTextEntry
               error={errors.password}
             />
+            {mode === "login" && (
+              <Button
+                kind="text"
+                title="Quên mật khẩu?"
+                style={{ alignSelf: "flex-end", paddingHorizontal: 0 }}
+                onPress={() =>
+                  router.push({
+                    pathname: "/forgot-password",
+                    params: { phone: phone.trim() },
+                  })
+                }
+              />
+            )}
             {mode === "register" && (
               <Text style={{ color: colors.muted, fontSize: 12 }}>
                 Người khác sẽ tìm thấy bạn bằng số điện thoại này để thêm vào
-                nhóm. Mật khẩu tối thiểu 6 ký tự.
+                nhóm. Mật khẩu tối thiểu 6 ký tự. Tạo xong, app cấp một mã
+                khôi phục để dùng khi quên mật khẩu.
               </Text>
             )}
             <Button

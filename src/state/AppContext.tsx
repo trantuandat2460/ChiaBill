@@ -24,6 +24,9 @@ interface AppState {
   auth: AuthRepository;
   /** Đọc ảnh hoá đơn để điền form (Gemini qua Firebase AI Logic). */
   receipts: ReceiptReader;
+  /** Mã khôi phục vừa cấp, đang chờ người dùng lưu (hộp RecoveryCodeModal ở layout gốc). */
+  recoveryCode: string | null;
+  showRecoveryCode: (code: string | null) => void;
 }
 
 const Ctx = createContext<AppState | null>(null);
@@ -34,6 +37,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [slow, setSlow] = useState(false);
+  const [recoveryCode, showRecoveryCode] = useState<string | null>(null);
   // Mỗi lần tăng là một lần huỷ watchSnapshot và đăng ký lại.
   const [attempt, setAttempt] = useState(0);
   const failures = useRef(0);
@@ -116,8 +120,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [waiting, attempt]);
 
   const value = useMemo<AppState>(
-    () => ({ authReady, userId, snapshot, syncError, slow, retry, repo: ledgerRepository, auth: authRepository, receipts: receiptReader }),
-    [authReady, userId, snapshot, syncError, slow, retry],
+    () => ({
+      authReady, userId, snapshot, syncError, slow, retry,
+      repo: ledgerRepository, auth: authRepository, receipts: receiptReader,
+      recoveryCode, showRecoveryCode,
+    }),
+    [authReady, userId, snapshot, syncError, slow, retry, recoveryCode],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
