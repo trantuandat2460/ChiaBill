@@ -4,6 +4,7 @@ export { Money } from './model/Money';
 export { BillSpec, type BillSpecInit } from './model/BillSpec';
 export { Bill } from './model/Bill';
 export { SplitResult } from './model/SplitResult';
+export { ReceiptScan, RECEIPT_MAX_AMOUNT } from './model/ReceiptScan';
 export { SplitEngine } from './split/SplitEngine';
 export { Ledger } from './ledger/Ledger';
 export { DebtSimplifier } from './ledger/DebtSimplifier';

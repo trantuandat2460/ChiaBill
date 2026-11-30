@@ -9,6 +9,7 @@
 | Database | Cloud Firestore, realtime listeners, Security Rules |
 | QR | `react-native-qrcode-svg` (encode), `expo-camera` (scan + decode from image) |
 | Notifications | `expo-notifications`, local notifications triggered by new inbox documents |
+| Receipt photo | `expo-image-picker` + Firebase AI Logic (`firebase/ai`, Gemini Developer API) + App Check debug token |
 | Tests | Jest + `jest-expo`; Firebase Emulator Suite for integration |
 
 ## 2. Layers
@@ -30,7 +31,8 @@ src/domain ── pure TypeScript, imported by both data and UI
 
 ```
 src/domain/
-  model/    types.ts (DebtStatus, Category, Debt, ShareLine, Transfer), Money, BillSpec, Bill, SplitResult
+  model/    types.ts (DebtStatus, Category, Debt, ShareLine, Transfer), Money, BillSpec, Bill, SplitResult,
+            ReceiptScan (validates what the model read from a receipt photo)
   split/    SplitEngine (split, check, equal)
   ledger/   Ledger, DebtSimplifier, PaymentStateMachine
   qr/       Tlv, Crc16, VietQrCodec, TransferContent, PaymentTarget, BankDirectory, QrError
@@ -43,9 +45,10 @@ src/data/
   watchSnapshot.ts  composes the listeners
   LedgerRepository.ts / FirebaseLedgerRepository.ts
   AuthRepository.ts / FirebaseAuthRepository.ts
-  firebase.ts       app/auth/firestore singletons (+ emulator switch)
+  firebase.ts       app/auth/firestore singletons (+ emulator switch, App Check debug token)
+  ReceiptReader.ts  ReceiptReader / GeminiReceiptReader: photo → ReceiptScan (nothing stored)
 src/state/          AppContext, notifications
-src/ui/             theme, components, bill/billDraft
+src/ui/             theme, components, bill/billDraft (+ applyReceipt), bill/ReceiptScanCard
 src/app/            login, (tabs)/{index,debts,profile}, create-group, group/[id], group/settle,
                     bill/[id], bill/edit, debt/[key], qr-setup
 ```
@@ -57,7 +60,7 @@ src/app/            login, (tabs)/{index,debts,profile}, create-group, group/[id
 | `login` | FR1 |
 | `(tabs)/index` (groups, join by code) | FR2, FR3 |
 | `create-group`, `group/[id]` | FR2, FR4, FR8, FR14 |
-| `bill/edit`, `bill/[id]` | FR5, FR6, FR7 |
+| `bill/edit`, `bill/[id]` | FR5, FR6, FR7, FR20 |
 | `group/settle` | FR9, FR10, FR11 |
 | `(tabs)/debts`, `debt/[key]` | FR11, FR12, FR16, FR18, FR19 |
 | `(tabs)/profile`, `qr-setup` | FR13, FR17 |

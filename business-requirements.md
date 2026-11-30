@@ -61,6 +61,7 @@ Status legend: **Done** = implemented in v0.4.0 · **Partial** = implemented wit
 | FR17 | A user shall register their receiving account by picking a QR screenshot, scanning with the camera, pasting the QR string, or typing bank + account number. Invalid QR (bad CRC, not VietQR) is rejected with a reason. | **Done** |
 | FR18 | Debtors, payers and added members shall receive in-app and system notifications; tapping one opens the related debt. | **Done** |
 | FR19 | A debtor shall be able to save the QR image or share it to a guest who does not have the app. | **Done** |
+| FR20 | When adding a bill, a user shall be able to take or pick a photo of the paper receipt; the app reads the total, date, shop name and category and pre-fills the form for the user to check before saving. The photo is not stored. | **Done** (Gemini via Firebase AI Logic; needs network and the App Check debug token, see README) |
 
 ---
 
@@ -70,7 +71,7 @@ Status legend: **Done** = implemented in v0.4.0 · **Partial** = implemented wit
 |----|----------|-------------|--------|
 | NFR1 | Performance | Backend responses within ~2 s under normal load. | **To measure** (Firestore round-trips; no custom API) |
 | NFR2 | Performance | Balance recalculation near-instant on device after any change. | **Done.** Pure-TypeScript split of 10 000 random bills runs in a few seconds in unit tests (on a laptop; per-bill cost is microseconds). |
-| NFR3 | Usability | Adding an expense shall take no more than 3–4 inputs/taps. | **To measure.** Equal split with defaults: amount → save (payer, participants, category, date pre-filled). |
+| NFR3 | Usability | Adding an expense shall take no more than 3–4 inputs/taps. | **To measure.** Equal split with defaults: amount → save (payer, participants, category, date pre-filled). With a receipt photo: *Chụp hoá đơn* → shoot → check → save. |
 | NFR4 | Usability | SUS ≥ 70 in evaluation. | **To measure** with classmates |
 | NFR5 | Reliability | Offline-first: add and view expenses without network. | **Not met.** Needs a connection (see FR15). v0.3.0 was offline-first. |
 | NFR6 | Security | Passwords hashed (e.g. bcrypt). | **Done** (Firebase Auth) |

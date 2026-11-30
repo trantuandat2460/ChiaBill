@@ -9,6 +9,7 @@ Mobile app for splitting shared expenses with **zero money drift**, settling deb
 - Sign up / log in with **phone number + password**. Find people by exact phone number only.
 - Groups: invite by phone number or 6-character invite code, guests (people without an account), leave / remove / delete group once everything is settled.
 - Bills: total amount split **equally** among the chosen participants, payer, category, spend date; history filterable by category, member and period.
+- **Bill from a photo**: on *Hoá đơn mới*, take or pick a photo of the paper receipt; Gemini (Firebase AI Logic) reads the total, date and shop name and fills the form. The user checks and saves; the photo is not stored.
 - Debts: one debt per participant towards the payer. The debtor pays by scanning the payer's VietQR (amount and transfer note pre-filled), taps *Tôi đã chuyển*; the payer confirms or disputes.
 - Settle screen: net balance per member and the fewest transfers to settle the group.
 - Receiving account: scan your bank's QR, pick a screenshot of it, paste the QR string, or type the account in; only the bank BIN, account number and holder name are kept.
@@ -73,6 +74,12 @@ npx firebase deploy --only firestore --project <your-project-id>
 ```
 
 Pass `--project` explicitly: the `default` alias in `.firebaserc` may not point at the project you mean.
+
+6. *(Optional, for "bill from a photo")* Firebase AI Logic + App Check:
+   1. *Build → AI Logic → Get started* → choose **Gemini Developer API**. The guided setup enforces App Check, which AI Logic requires since 2 Nov 2026.
+   2. *Security → App Check → Apps → Web app → ⋮ → Manage debug tokens → Add debug token*, copy it into `.env` as `EXPO_PUBLIC_APPCHECK_DEBUG_TOKEN`.
+      The web App Check providers (reCAPTCHA) do not run in React Native, so the app uses this debug token. It ships inside the app, so treat it as demo/internal only; a store release would need native App Check (App Attest / Play Integrity, i.e. `@react-native-firebase/app-check`).
+   3. Without the token every other feature works; reading a receipt shows "chưa được bật". Model: `RECEIPT_MODEL` in `src/data/ReceiptReader.ts`.
 
 ### 3. Run the app
 
@@ -146,6 +153,7 @@ See [architecture.md](architecture.md) for the data model and request flow, [AGE
 - **Changing the split algorithm changes old bills**, because shares are recomputed rather than stored.
 - A user's bank account fields are readable by any signed-in user who knows their uid.
 - Avatars are initials on a fixed colour; photo upload is not planned.
+- **Bill from a photo** needs a connection and uses an App Check *debug* token (see Firebase step 6). Gemini can misread a blurry receipt, so the filled amount is always shown for the user to check before saving.
 - Not yet run with a real banking app scanning a generated QR, and no usability sessions yet (NFR3/NFR4).
 
 ## Khai báo dùng AI

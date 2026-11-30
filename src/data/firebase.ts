@@ -1,9 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { getApp, getApps, initializeApp } from 'firebase/app';
+import { type FirebaseApp, getApp, getApps, initializeApp } from 'firebase/app';
+import { CustomProvider, initializeAppCheck } from 'firebase/app-check';
 import { connectAuthEmulator, getAuth, getReactNativePersistence, initializeAuth } from 'firebase/auth';
 import { connectFirestoreEmulator, initializeFirestore } from 'firebase/firestore';
 import { FirebaseAuthRepository } from './FirebaseAuthRepository';
 import { FirebaseLedgerRepository } from './FirebaseLedgerRepository';
+import { GeminiReceiptReader } from './ReceiptReader';
 
 /**
  * Cấu hình Firebase. Giá trị trong .env (EXPO_PUBLIC_*) được ưu tiên; không có thì dùng mặc định bên dưới,
@@ -24,9 +26,29 @@ const config = {
 
 export const useEmulator = process.env.EXPO_PUBLIC_USE_EMULATOR === 'true';
 
+/**
+ * App Check, bắt buộc với Firebase AI Logic (đọc ảnh hoá đơn) từ 02/11/2026.
+ * SDK web của App Check chỉ có reCAPTCHA, không chạy trong React Native, nên app dùng debug token:
+ * tạo token ở Firebase console → App Check → Apps → Web app → Manage debug tokens, rồi đặt vào
+ * EXPO_PUBLIC_APPCHECK_DEBUG_TOKEN. Chỉ hợp với bản demo / nội bộ (token nằm trong app). Không đặt biến này thì
+ * App Check không bật, mọi thứ khác chạy như cũ, chỉ có đọc ảnh hoá đơn báo lỗi.
+ * Firestore và Auth không bật enforce App Check nên không bị ảnh hưởng.
+ */
+function setupAppCheck(app: FirebaseApp): void {
+  const token = process.env.EXPO_PUBLIC_APPCHECK_DEBUG_TOKEN;
+  if (!token) return;
+  (globalThis as { FIREBASE_APPCHECK_DEBUG_TOKEN?: string }).FIREBASE_APPCHECK_DEBUG_TOKEN = token;
+  initializeAppCheck(app, {
+    // Ở chế độ debug, SDK đổi debug token lấy token App Check; provider này không bao giờ được gọi.
+    provider: new CustomProvider({ getToken: () => Promise.reject(new Error('Chỉ dùng debug token')) }),
+    isTokenAutoRefreshEnabled: false,
+  });
+}
+
 function build() {
   const fresh = getApps().length === 0;
   const app = fresh ? initializeApp(config) : getApp();
+  if (fresh) setupAppCheck(app);
   // initializeAuth chỉ gọi được một lần; lần sau (fast refresh) lấy lại thể hiện cũ.
   const auth = fresh ? initializeAuth(app, { persistence: getReactNativePersistence(AsyncStorage) }) : getAuth(app);
   // React Native không có WebChannel ổn định trên mọi mạng: tự chuyển sang long polling khi cần.
@@ -39,8 +61,9 @@ function build() {
   return { app, auth, db };
 }
 
-const { auth, db } = build();
+const { app, auth, db } = build();
 
 export const ledgerRepository = new FirebaseLedgerRepository(db);
 export const authRepository = new FirebaseAuthRepository(auth, db);
 export { auth, db };
+export const receiptReader = new GeminiReceiptReader(app);

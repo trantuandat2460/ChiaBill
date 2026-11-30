@@ -1,14 +1,15 @@
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, Text, View } from 'react-native';
 import { CATEGORIES, Money, SplitEngine, categoryLabel } from '@/domain';
-import { useAction, useLedger } from '@/state/AppContext';
+import { useAction, useApp, useLedger } from '@/state/AppContext';
 import {
   Button, Card, Chip, ChipRow, Field, Label, Loading, Muted, Screen, toast,
 } from '@/ui/components';
 import { colors } from '@/ui/theme';
-import { type BillDraft, createDraft, draftFrom, referencedIds, toSpec } from '@/ui/bill/billDraft';
+import { type BillDraft, applyReceipt, createDraft, draftFrom, referencedIds, toSpec } from '@/ui/bill/billDraft';
+import { ReceiptScanCard, receiptSummary } from '@/ui/bill/ReceiptScanCard';
 import { fullDate } from '@/util/format';
 
 const MAX_AMOUNT = 999_999_999;
@@ -35,11 +36,15 @@ function MoneyField({ value, onChange, ...rest }: { value: number; onChange: (v:
 export default function BillEdit() {
   const { groupId, billId } = useLocalSearchParams<{ groupId?: string; billId?: string }>();
   const app = useLedger();
+  const { receipts } = useApp();
   const run = useAction();
   const [draft, setDraft] = useState<BillDraft | null>(null);
   const [pickDate, setPickDate] = useState(false);
   const [busy, setBusy] = useState(false);
   const [blocked, setBlocked] = useState<string | null>(null);
+  // Bản nháp mới nhất cho lúc đọc ảnh xong: người dùng có thể đã gõ thêm trong lúc chờ.
+  const latest = useRef(draft);
+  latest.current = draft;
 
   useEffect(() => {
     if (!app || draft || blocked) return;
@@ -110,6 +115,17 @@ export default function BillEdit() {
   return (
     <Screen>
       <Stack.Screen options={{ title: draft.id == null ? 'Hoá đơn mới' : 'Sửa hoá đơn', headerBackTitle: g.name }} />
+      {draft.id == null && (
+        <ReceiptScanCard
+          reader={receipts}
+          onScanned={(scan) => {
+            const cur = latest.current ?? draft;
+            const { draft: next, filled } = applyReceipt(cur, scan);
+            setDraft(next);
+            return receiptSummary(scan, filled);
+          }}
+        />
+      )}
       <Field label="Tiêu đề" placeholder="vd Lẩu gà lá é" value={draft.title} onChangeText={(title) => set({ title })} />
 
       <Label>Danh mục</Label>

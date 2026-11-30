@@ -1,9 +1,10 @@
 import { type ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState as RNAppState } from 'react-native';
 import type { AppSnapshot } from '@/data/AppSnapshot';
-import { authRepository, ledgerRepository } from '@/data/firebase';
+import { authRepository, ledgerRepository, receiptReader } from '@/data/firebase';
 import type { AuthRepository } from '@/data/AuthRepository';
 import type { LedgerRepository } from '@/data/LedgerRepository';
+import type { ReceiptReader } from '@/data/ReceiptReader';
 import { RECONNECT_AFTER_BACKGROUND_MS, SLOW_AFTER_MS, retryDelay, syncErrorMessage } from './sync';
 
 interface AppState {
@@ -21,6 +22,8 @@ interface AppState {
   retry: () => void;
   repo: LedgerRepository;
   auth: AuthRepository;
+  /** Đọc ảnh hoá đơn để điền form (Gemini qua Firebase AI Logic). */
+  receipts: ReceiptReader;
 }
 
 const Ctx = createContext<AppState | null>(null);
@@ -113,7 +116,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [waiting, attempt]);
 
   const value = useMemo<AppState>(
-    () => ({ authReady, userId, snapshot, syncError, slow, retry, repo: ledgerRepository, auth: authRepository }),
+    () => ({ authReady, userId, snapshot, syncError, slow, retry, repo: ledgerRepository, auth: authRepository, receipts: receiptReader }),
     [authReady, userId, snapshot, syncError, slow, retry],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

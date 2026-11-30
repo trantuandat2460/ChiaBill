@@ -11,8 +11,8 @@
       "supportsTablet": false,
       "bundleIdentifier": "vn.nhom03.chiabill",
       "infoPlist": {
-        "NSCameraUsageDescription": "ChiaBill dùng camera để quét mã QR nhận tiền.",
-        "NSPhotoLibraryUsageDescription": "ChiaBill đọc ảnh QR bạn chọn và lưu ảnh QR thanh toán vào thư viện.",
+        "NSCameraUsageDescription": "ChiaBill dùng camera để quét mã QR nhận tiền và chụp hoá đơn để tự điền số tiền.",
+        "NSPhotoLibraryUsageDescription": "ChiaBill đọc ảnh QR hoặc ảnh hoá đơn bạn chọn và lưu ảnh QR thanh toán vào thư viện.",
         "NSPhotoLibraryAddUsageDescription": "ChiaBill lưu ảnh QR thanh toán vào thư viện."
       }
     },
@@ -31,7 +31,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "ChiaBill dùng camera để quét mã QR nhận tiền."
+          "cameraPermission": "ChiaBill dùng camera để quét mã QR nhận tiền và chụp hoá đơn để tự điền số tiền."
         }
       ],
       [
