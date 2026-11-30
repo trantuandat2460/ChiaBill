@@ -50,7 +50,7 @@ src/data/
   recoveryCrypto.ts sealPassword / openPassword (AES-GCM, @noble) for forgot password
 src/state/          AppContext, notifications
 src/ui/             theme, components, RecoveryCodeModal, bill/billDraft (+ applyReceipt), bill/ReceiptScanCard
-src/app/            login, forgot-password, (tabs)/{index,debts,profile}, create-group, group/[id], group/settle,
+src/app/            login, forgot-password, (tabs)/{index,debts,friends,profile}, create-group, group/[id], group/settle,
                     bill/[id], bill/edit, debt/[key], qr-setup
 ```
 
@@ -60,7 +60,8 @@ src/app/            login, forgot-password, (tabs)/{index,debts,profile}, create
 |--------|----|
 | `login`, `forgot-password` | FR1, FR21 |
 | `(tabs)/index` (groups, join by code) | FR2, FR3 |
-| `create-group`, `group/[id]` | FR2, FR4, FR8, FR14 |
+| `create-group`, `group/[id]` | FR2, FR4, FR8, FR14, FR22 |
+| `(tabs)/friends` | FR22 |
 | `bill/edit`, `bill/[id]` | FR5, FR6, FR7, FR20 |
 | `group/settle` | FR9, FR10, FR11 |
 | `(tabs)/debts`, `debt/[key]` | FR11, FR12, FR16, FR18, FR19 |
@@ -78,6 +79,7 @@ src/app/            login, forgot-password, (tabs)/{index,debts,profile}, create
 | `bills/{id}` | groupId, title, payerId, subtotal, participants[], category, createdBy, createdAt (= spend date), updatedAt | `subtotal` is split equally among `participants`. Per-person shares are **not** stored. |
 | `debtStatuses/{billId:debtorId}` | billId, groupId, debtorId, status, updatedAt | Missing = `PENDING`. `groupId`/`debtorId` are new so rules and queries can use them. |
 | `inbox/{id}` | recipientId, fromId, message, billId, debtKey, createdAt | Index `recipientId ASC, createdAt DESC` (`firestore.indexes.json`). |
+| `users/{uid}/friends/{friendUid}` | addedAt | Friends list (FR22), one-way. Only the owner reads/writes; the friend must be an existing non-guest account; exactly `addedAt`. `watchSnapshot` listens to it and loads each friend's `users` doc. |
 | `recovery/{phone}` | v, nonce, ct, createdAt | Forgot password (FR21). The password sealed with AES-256-GCM under HKDF-SHA256(recovery code, salt = phone); the 16-character code (80 random bits) stays with the user. Public `get` (needed before sign-in), no `list`; only the owner of `phones/{phone}` writes. |
 
 Mapping from v0.3.0 (Room): `UserEntity`→`users`, `GroupEntity`+`MemberEntity`→`groups`, `BillEntity`+`BillItemEntity`→`bills`, `DebtStatusEntity`→`debtStatuses`, `InboxEntity`→`inbox`. `participantsCsv`/`sharesCsv`/`consumersCsv` became real arrays and maps.
@@ -89,6 +91,7 @@ Mapping from v0.3.0 (Room): `UserEntity`→`users`, `GroupEntity`+`MemberEntity`
 - `debtStatuses`: the **payment state machine** is in the rules — only the debtor may write `MARKED_PAID` (from PENDING/DISPUTED); only the payer may write `CONFIRMED` (not from CONFIRMED) or `DISPUTED` (only from MARKED_PAID).
 - Groups: members may add one member; an outsider may add only themselves with a valid join proof; the creator may remove one member; anyone may leave (creator hands over ownership).
 - `inbox`: only the recipient reads or deletes; anyone may create with `fromId == uid`.
+- `users/{uid}/friends`: owner only; a friend must exist and not be a guest.
 - `recovery`: anyone may `get` one document (ciphertext only); only the owner of `phones/{phone}` may write it, with exactly the fields `v, nonce, ct, createdAt`.
 - Not enforceable in rules (needs `SplitEngine`): "don't leave/remove/delete while debts are open", and amounts in bills. Those stay in `FirebaseLedgerRepository`.
 

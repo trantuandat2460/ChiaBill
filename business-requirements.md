@@ -63,6 +63,7 @@ Status legend: **Done** = implemented in v0.4.0 · **Partial** = implemented wit
 | FR19 | A debtor shall be able to save the QR image or share it to a guest who does not have the app. | **Done** |
 | FR20 | When adding a bill, a user shall be able to take or pick a photo of the paper receipt; the app reads the total, date, shop name and category and pre-fills the form for the user to check before saving. The photo is not stored. | **Done** (Gemini via Firebase AI Logic; needs network and the App Check debug token, see README) |
 | FR21 | A user who forgot their password shall be able to set a new one with their phone number and a recovery code. The code (16 characters, `XXXX-XXXX-XXXX-XXXX`) is shown once after sign-up and can be re-issued from the *Tôi* tab with the current password. | **Done** (no email/SMS/server: the password is sealed with the code; see `architecture.md` › `recovery`). Losing both password and code still needs an admin. |
+| FR22 | A user shall keep a friends list: add people by exact phone number (or from people they already share a group with), and pick friends when creating a group or adding members, so they do not have to search again. | **Done.** Tab *Bạn bè*; *Tạo nhóm* picks from friends and saves newly found people; group *Thêm thành viên* lists friends. One-way list in `users/{uid}/friends`. |
 
 ---
 

@@ -34,6 +34,9 @@ import { colorIndexFor, toBill } from './mappers';
 import type { BillRecord, DebtStatusRecord, GroupRecord, UserRecord } from './records';
 import { watchSnapshot } from './watchSnapshot';
 
+/** Giới hạn một lần ghi (batch Firestore tối đa 500 thao tác; giữ nhỏ cho nhanh). */
+const MAX_FRIENDS_PER_CALL = 100;
+
 function fail(message: string): never {
   throw new LedgerError(message);
 }
@@ -153,6 +156,30 @@ export class FirebaseLedgerRepository implements LedgerRepository {
     if (!idx.exists()) return null;
     const u = await this.userNow(String(idx.data().uid));
     return u && !u.guest ? u : null;
+  }
+
+  async addFriends(userId: string, friendIds: readonly string[]): Promise<number> {
+    const want = [...new Set(friendIds)].filter((id) => id !== userId && !id.startsWith('guest-'));
+    if (want.length === 0) return 0;
+    if (want.length > MAX_FRIENDS_PER_CALL) fail(`Mỗi lần thêm tối đa ${MAX_FRIENDS_PER_CALL} người.`);
+    const b = writeBatch(this.db);
+    let added = 0;
+    for (const id of want) {
+      const existing = await getDoc(doc(this.db, 'users', userId, 'friends', id));
+      if (existing.exists()) continue;
+      const u = await this.userNow(id);
+      if (u == null || u.guest) continue;
+      b.set(doc(this.db, 'users', userId, 'friends', id), { addedAt: this.now() });
+      added++;
+    }
+    if (added > 0) await b.commit();
+    return added;
+  }
+
+  async removeFriend(userId: string, friendId: string): Promise<void> {
+    const b = writeBatch(this.db);
+    b.delete(doc(this.db, 'users', userId, 'friends', friendId));
+    await b.commit();
   }
 
   async renameUser(userId: string, name: string): Promise<void> {

@@ -45,6 +45,7 @@ export default function GroupDetail() {
   const g = s.group(groupId)!;
   const l = s.ledger();
   const members = s.membersOf(groupId);
+  const friendsOutside = s.friends().filter((f) => !members.includes(f.id));
 
   const net = l.owedTo(me, groupId) - l.owedBy(me, groupId);
   const all: Bill[] = [...l.billsOfGroup(groupId)].reverse(); // mới nhất lên đầu
@@ -113,18 +114,29 @@ export default function GroupDetail() {
     });
   }
 
+  /** Hỏi lại rồi thêm vào nhóm. Người tìm mới bằng số điện thoại được lưu luôn vào bạn bè. */
+  function confirmAdd(u: { id: string; name: string; phone: string | null }, fromSearch: boolean) {
+    const saveFriend = fromSearch && !s.isFriend(u.id);
+    confirm(
+      `Thêm ${u.name}?`,
+      `${u.name} · ${PhoneNumber.masked(u.phone)}\n\nNgười này sẽ thấy các hoá đơn mới của nhóm. Hoá đơn cũ không đổi.`,
+      'Thêm vào nhóm',
+      () =>
+        run(async () => {
+          await repo.addMember(groupId, u.id, me);
+          const saved = saveFriend ? await repo.addFriends(me, [u.id]).catch(() => 0) : 0;
+          toast(saved > 0 ? `Đã thêm ${u.name} vào nhóm và bạn bè.` : `Đã thêm ${u.name} vào nhóm.`);
+        }),
+    );
+  }
+
   async function lookup() {
     try {
       const u = await repo.findUserByPhone(phone);
       if (!u) return toast(`Chưa có tài khoản nào dùng số ${phone.trim()}.`);
       setAdding(false);
       setPhone('');
-      confirm(
-        `Thêm ${u.name}?`,
-        `${u.name} · ${PhoneNumber.masked(u.phone)}\n\nNgười này sẽ thấy các hoá đơn mới của nhóm. Hoá đơn cũ không đổi.`,
-        'Thêm vào nhóm',
-        () => run(async () => { await repo.addMember(groupId, u.id, me); toast(`Đã thêm ${u.name} vào nhóm.`); }),
-      );
+      confirmAdd(u, true);
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     }
@@ -259,6 +271,24 @@ export default function GroupDetail() {
         <View style={{ flex: 1, backgroundColor: '#0008', justifyContent: 'center', padding: 24 }}>
           <Card style={{ gap: 12 }}>
             <Text style={{ fontSize: 17, fontWeight: '700' }}>Thêm thành viên</Text>
+            {friendsOutside.length > 0 && (
+              <>
+                <Muted>Chạm để thêm bạn bè chưa ở trong nhóm</Muted>
+                <ChipRow>
+                  {friendsOutside.map((f) => (
+                    <Chip
+                      key={f.id}
+                      text={f.name}
+                      onPress={() => {
+                        setAdding(false);
+                        confirmAdd(f, false);
+                      }}
+                    />
+                  ))}
+                </ChipRow>
+                <Muted>Hoặc tìm số mới</Muted>
+              </>
+            )}
             <Field placeholder="Số điện thoại, vd 0904 444 444" value={phone} onChangeText={setPhone} keyboardType="phone-pad" />
             <View style={{ flexDirection: 'row', gap: 12, justifyContent: 'flex-end' }}>
               <Button kind="text" title="Huỷ" onPress={() => setAdding(false)} />

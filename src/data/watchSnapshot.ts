@@ -10,8 +10,8 @@ import {
   where,
 } from 'firebase/firestore';
 import { AppSnapshot } from './AppSnapshot';
-import { billFrom, groupFrom, inboxFrom, statusFrom, userFrom } from './docs';
-import type { BillRecord, DebtStatusRecord, GroupRecord, InboxRecord, UserRecord } from './records';
+import { billFrom, friendFrom, groupFrom, inboxFrom, statusFrom, userFrom } from './docs';
+import type { BillRecord, DebtStatusRecord, FriendRecord, GroupRecord, InboxRecord, UserRecord } from './records';
 
 const INBOX_LIMIT = 200;
 
@@ -27,6 +27,7 @@ interface GroupWatch {
  *   - nhóm mình đang là thành viên
  *   - hoá đơn và trạng thái khoản nợ của từng nhóm đó
  *   - hộp thư của mình
+ *   - danh sách bạn bè của mình (users/{uid}/friends) và tài khoản của từng người bạn
  * Chỉ phát snapshot khi mọi nguồn đã trả kết quả đầu tiên, để sổ nợ không bao giờ tính trên dữ liệu thiếu.
  */
 export function watchSnapshot(
@@ -43,6 +44,7 @@ export function watchSnapshot(
   let groups: GroupRecord[] | undefined;
   const groupWatches = new Map<string, GroupWatch>();
   let inbox: InboxRecord[] | undefined;
+  let friends: FriendRecord[] | undefined;
 
   const report = (e: unknown) => {
     if (!closed && onError) onError(e instanceof Error ? e : new Error(String(e)));
@@ -52,11 +54,12 @@ export function watchSnapshot(
   const neededUserIds = (): Set<string> => {
     const ids = new Set<string>([uid]);
     for (const g of groups ?? []) for (const id of g.memberOrder) ids.add(id);
+    for (const f of friends ?? []) ids.add(f.id);
     return ids;
   };
 
   const ready = (): boolean => {
-    if (!groups || !inbox) return false;
+    if (!groups || !inbox || !friends) return false;
     for (const g of groups) {
       const w = groupWatches.get(g.id);
       if (!w || !w.bills || !w.statuses) return false;
@@ -77,7 +80,7 @@ export function watchSnapshot(
     }
     const known = [...users.values()].filter((u): u is UserRecord => u != null);
     try {
-      emit(new AppSnapshot(known, groups as GroupRecord[], bills, statuses, inbox as InboxRecord[]));
+      emit(new AppSnapshot(known, groups as GroupRecord[], bills, statuses, inbox as InboxRecord[], friends));
     } catch (e) {
       report(e);
     }
@@ -199,12 +202,28 @@ export function watchSnapshot(
     report,
   );
 
+  const unsubFriends = onSnapshot(
+    collection(db, 'users', uid, 'friends'),
+    (s) => {
+      friends = s.docs.map(friendFrom);
+      syncUsers();
+      schedule();
+    },
+    (e) => {
+      // Rules chưa có friends (bản cũ trên server) thì coi như chưa có bạn, không chặn cả app.
+      friends = [];
+      if (!isDenied(e)) report(e);
+      schedule();
+    },
+  );
+
   syncUsers(); // tài khoản của chính mình, trước cả khi biết nhóm
 
   return () => {
     closed = true;
     unsubGroups();
     unsubInbox();
+    unsubFriends();
     userUnsubs.forEach((u) => u());
     groupWatches.forEach((w) => w.unsubs.forEach((u) => u()));
     userUnsubs.clear();

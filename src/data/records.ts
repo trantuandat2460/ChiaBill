@@ -10,6 +10,8 @@
  *   bills/{billId}              hoá đơn: tổng tiền + người tham gia (chia đều)
  *   debtStatuses/{billId:uid}   trạng thái khoản nợ; thiếu = PENDING
  *   inbox/{id}                  thông báo gửi tới một tài khoản
+ *   users/{uid}/friends/{fid}   { addedAt }: danh bạ riêng của uid (một chiều, chỉ chủ đọc/ghi)
+ *   recovery/{phone}            mật khẩu khoá bằng mã khôi phục (xem recoveryCrypto.ts)
  */
 
 export interface UserRecord {
@@ -81,4 +83,10 @@ export interface InboxRecord {
   billId: string | null;
   debtKey: string | null;
   createdAt: number;
+}
+
+/** Một người trong danh sách bạn bè của mình. Một chiều: thêm bạn không cần người kia đồng ý. */
+export interface FriendRecord {
+  id: string;
+  addedAt: number;
 }

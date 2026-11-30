@@ -462,4 +462,21 @@ describe('hộp thư', () => {
     expect((await errorOf(getDoc(doc(a.db, 'inbox', noteId))))?.code).toBe('permission-denied');
     expect((await errorOf(setDoc(doc(a.db, 'inbox', 'giả'), { recipientId: b.id, fromId: b.id, message: 'giả mạo', createdAt: 1 })))?.code).toBe('permission-denied');
   });
+
+  it('bạn bè: thêm/bỏ hiện trong snapshot, chỉ chủ đọc/ghi, không thêm khách', async () => {
+    const { dat, minh, lan, hung } = await dalat();
+    expect(await dat.ledger.addFriends(dat.id, [minh.id, dat.id, minh.id, hung])).toBe(1);
+    expect(await dat.ledger.addFriends(dat.id, [minh.id])).toBe(0);
+    const s = await dat.until((x) => x.isFriend(minh.id), 'bạn Minh');
+    expect(s.friends().map((u) => u.id)).toEqual([minh.id]);
+    expect(s.friendSuggestions(dat.id).map((x) => x.user.id)).toEqual([lan.id]);
+
+    expect((await errorOf(getDocs(collection(minh.db, 'users', dat.id, 'friends'))))?.code).toBe('permission-denied');
+    expect((await errorOf(setDoc(doc(minh.db, 'users', dat.id, 'friends', lan.id), { addedAt: 1 })))?.code).toBe('permission-denied');
+    expect((await errorOf(setDoc(doc(dat.db, 'users', dat.id, 'friends', hung), { addedAt: 1 })))?.code).toBe('permission-denied');
+
+    await dat.ledger.removeFriend(dat.id, minh.id);
+    await dat.until((x) => !x.isFriend(minh.id), 'bỏ bạn Minh');
+  });
 });
+

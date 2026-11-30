@@ -67,6 +67,15 @@ export interface LedgerRepository {
    */
   deleteGroup(groupId: string, actorId: string): Promise<void>;
 
+  /**
+   * Thêm vào danh sách bạn bè của userId (bỏ qua người đã là bạn, chính mình, khách, tài khoản không còn).
+   * Trả số người thực sự được thêm.
+   */
+  addFriends(userId: string, friendIds: readonly string[]): Promise<number>;
+
+  /** Bỏ một người khỏi danh sách bạn bè. Không ảnh hưởng nhóm hay khoản nợ chung. */
+  removeFriend(userId: string, friendId: string): Promise<void>;
+
   /** Đổi tên hiển thị (FR13). */
   renameUser(userId: string, name: string): Promise<void>;
 

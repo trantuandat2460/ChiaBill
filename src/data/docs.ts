@@ -3,6 +3,7 @@ import { colorIndexFor } from './mappers';
 import type {
   BillRecord,
   DebtStatusRecord,
+  FriendRecord,
   GroupRecord,
   InboxRecord,
   UserRecord,
@@ -16,6 +17,10 @@ const num = (v: unknown, d = 0): number => (typeof v === 'number' && Number.isFi
 const strArray = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 
 /** Chuyển tài liệu Firestore thành bản ghi có kiểu. Trường thiếu hoặc sai kiểu lấy giá trị mặc định. */
+export function friendFrom(s: Snap): FriendRecord {
+  return { id: s.id, addedAt: num((s.data() ?? {}).addedAt) };
+}
+
 export function userFrom(s: Snap): UserRecord {
   const d = s.data() ?? {};
   return {

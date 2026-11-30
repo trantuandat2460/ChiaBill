@@ -25,6 +25,7 @@ export default function TabsLayout() {
         name="debts"
         options={{ title: 'Khoản nợ', tabBarIcon: icon('💸'), tabBarBadge: open > 0 ? open : undefined }}
       />
+      <Tabs.Screen name="friends" options={{ title: 'Bạn bè', tabBarIcon: icon('🤝') }} />
       <Tabs.Screen name="profile" options={{ title: 'Tôi', tabBarIcon: icon('🙂') }} />
     </Tabs>
   );

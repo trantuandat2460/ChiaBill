@@ -8,6 +8,7 @@ Mobile app for splitting shared expenses with **zero money drift**, settling deb
 
 - Sign up / log in with **phone number + password**. Find people by exact phone number only.
 - **Forgot password**: sign-up shows a one-time **recovery code** (`XXXX-XXXX-XXXX-XXXX`); *Quên mật khẩu?* on the login screen takes phone + code and sets a new password. A new code can be issued from the *Tôi* tab (needs the current password; the old code stops working).
+- **Friends** (tab *Bạn bè*): save people by phone number once, plus one-tap suggestions from people you already share a group with. *Tạo nhóm* lets you tap friends instead of searching again; people found by phone there are saved to friends (opt-out chip). The group's *Thêm thành viên* dialog lists friends who are not in the group yet. One-way: the other person is not asked and does not see it.
 - Groups: invite by phone number or 6-character invite code, guests (people without an account), leave / remove / delete group once everything is settled.
 - Bills: total amount split **equally** among the chosen participants, payer, category, spend date; history filterable by category, member and period.
 - **Bill from a photo**: on *Hoá đơn mới*, take or pick a photo of the paper receipt; Gemini (Firebase AI Logic) reads the total, date and shop name and fills the form. The user checks and saves; the photo is not stored.

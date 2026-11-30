@@ -57,6 +57,18 @@ service cloud.firestore {
         && request.resource.data.name.size() <= 40;
 
       allow delete: if false;
+
+      // Danh sách bạn bè của riêng userId (một chiều). Chỉ chủ đọc, thêm, xoá; bạn phải là tài khoản thật.
+      match /friends/{friendId} {
+        allow read: if signedIn() && userId == me();
+        allow create: if signedIn() && userId == me() && friendId != me()
+          && exists(/databases/$(database)/documents/users/$(friendId))
+          && get(/databases/$(database)/documents/users/$(friendId)).data.guest == false
+          && request.resource.data.keys().hasOnly(['addedAt'])
+          && request.resource.data.addedAt is int;
+        allow update: if false;
+        allow delete: if signedIn() && userId == me();
+      }
     }
 
     // phone → uid. Tra cứu đúng một số; không liệt kê. Chỉ tạo được cho số trùng với tài khoản của mình.

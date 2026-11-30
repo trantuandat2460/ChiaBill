@@ -213,6 +213,8 @@ export function Chip({
     <Pressable
       onPress={onPress}
       disabled={!onPress}
+      accessibilityRole={onPress ? 'button' : undefined}
+      accessibilityState={onPress ? { selected: !!selected } : undefined}
       style={{
         flexDirection: 'row',
         alignItems: 'center',
