@@ -52,7 +52,7 @@ npm install
 
 ### 2. Firebase
 
-Out of the box the app connects to the team's Firebase project `bill-splitter-eb11a`: its web config is the default in `src/data/firebase.ts`, so any build (including an APK built on another machine) talks to the same database. These values are public by design; security comes from `firestore.rules` and Firebase Auth.
+Out of the box the app connects to the Firebase project `billsplitter-d1364` (BillSplitter): its web config is the default in `src/data/firebase.ts`, so any build (including an APK built on another machine) talks to the same database. These values are public by design; security comes from `firestore.rules` and Firebase Auth.
 
 To use **your own project** instead:
 
@@ -73,7 +73,7 @@ npx firebase login
 npx firebase deploy --only firestore --project <your-project-id>
 ```
 
-Pass `--project` explicitly: the `default` alias in `.firebaserc` may not point at the project you mean.
+Pass `--project` explicitly when deploying to a project other than the `default` alias in `.firebaserc` (`billsplitter-d1364`).
 
 6. *(Optional, for "bill from a photo")* Firebase AI Logic + App Check:
    1. *Build → AI Logic → Get started* → choose **Gemini Developer API**. The guided setup enforces App Check, which AI Logic requires since 2 Nov 2026.

@@ -16,12 +16,12 @@ import { GeminiReceiptReader } from './ReceiptReader';
  * Phải viết process.env.EXPO_PUBLIC_X đầy đủ từng biến: Metro chỉ thay thế được dạng tĩnh này.
  */
 const config = {
-  apiKey: process.env.EXPO_PUBLIC_FIREBASE_API_KEY ?? 'AIzaSyBWXfBHpxrgxX4Oy_kZw2fk7MMXSkwMBDc',
-  authDomain: process.env.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN ?? 'bill-splitter-eb11a.firebaseapp.com',
-  projectId: process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID ?? 'bill-splitter-eb11a',
-  storageBucket: process.env.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET ?? 'bill-splitter-eb11a.firebasestorage.app',
-  messagingSenderId: process.env.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID ?? '262554336633',
-  appId: process.env.EXPO_PUBLIC_FIREBASE_APP_ID ?? '1:262554336633:web:1a5e9415f6109c5d96c3a8',
+  apiKey: process.env.EXPO_PUBLIC_FIREBASE_API_KEY ?? 'AIzaSyBLWvD267ZTAaeLuleLw39t71YqbVonQso',
+  authDomain: process.env.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN ?? 'billsplitter-d1364.firebaseapp.com',
+  projectId: process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID ?? 'billsplitter-d1364',
+  storageBucket: process.env.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET ?? 'billsplitter-d1364.firebasestorage.app',
+  messagingSenderId: process.env.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID ?? '460926837965',
+  appId: process.env.EXPO_PUBLIC_FIREBASE_APP_ID ?? '1:460926837965:web:fea28d1c569d4ea756b584',
 };
 
 export const useEmulator = process.env.EXPO_PUBLIC_USE_EMULATOR === 'true';
