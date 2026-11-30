@@ -80,6 +80,9 @@ Pass `--project` explicitly when deploying to a project other than the `default`
    2. *Security → App Check → Apps → Web app → ⋮ → Manage debug tokens → Add debug token*, copy it into `.env` as `EXPO_PUBLIC_APPCHECK_DEBUG_TOKEN`.
       The web App Check providers (reCAPTCHA) do not run in React Native, so the app uses this debug token. It ships inside the app, so treat it as demo/internal only; a store release would need native App Check (App Attest / Play Integrity, i.e. `@react-native-firebase/app-check`).
    3. Without the token every other feature works; reading a receipt shows "chưa được bật". Model: `RECEIPT_MODEL` in `src/data/ReceiptReader.ts`.
+   4. The token is **not committed** (the repo is public). For `npx expo start` keep it in `.env`; for EAS builds add it once with
+      `eas env:create --name EXPO_PUBLIC_APPCHECK_DEBUG_TOKEN --value <token> --environment preview --visibility sensitive`.
+      On `billsplitter-d1364` this is already set up: AI Logic (Gemini Developer API) is enabled, App Check is enforced for AI Logic only, and a debug token named *ChiaBill app (React Native)* exists on the web app.
 
 ### 3. Run the app
 
