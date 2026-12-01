@@ -4,7 +4,6 @@ import type {
   BillRecord,
   DebtStatusRecord,
   FriendRecord,
-  GroupRecord,
   InboxRecord,
   UserRecord,
 } from './records';
@@ -38,28 +37,15 @@ export function userFrom(s: Snap): UserRecord {
   };
 }
 
-export function groupFrom(s: Snap): GroupRecord {
-  const d = s.data() ?? {};
-  return {
-    id: s.id,
-    name: str(d.name),
-    inviteCode: strOrNull(d.inviteCode),
-    createdBy: str(d.createdBy),
-    createdAt: num(d.createdAt),
-    memberOrder: strArray(d.memberOrder),
-    activeMemberIds: strArray(d.activeMemberIds),
-  };
-}
-
 export function billFrom(s: Snap): BillRecord {
   const d = s.data() ?? {};
   return {
     id: s.id,
-    groupId: str(d.groupId),
     title: str(d.title),
     payerId: str(d.payerId),
     subtotal: num(d.subtotal),
     participants: strArray(d.participants),
+    memberIds: strArray(d.memberIds),
     category: str(d.category, 'KHAC'),
     createdBy: strOrNull(d.createdBy),
     createdAt: num(d.createdAt),
@@ -72,7 +58,6 @@ export function statusFrom(s: Snap): DebtStatusRecord {
   return {
     key: s.id,
     billId: str(d.billId),
-    groupId: str(d.groupId),
     debtorId: str(d.debtorId),
     status: str(d.status, 'PENDING'),
     updatedAt: num(d.updatedAt),

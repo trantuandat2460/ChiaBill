@@ -1,34 +1,25 @@
 import { Bill, type DebtStatus, Ledger, PaymentTarget, parseDebtStatus } from '@/domain';
 import { toBill, toTarget } from './mappers';
-import type { BillRecord, DebtStatusRecord, FriendRecord, GroupRecord, InboxRecord, UserRecord } from './records';
+import type { BillRecord, DebtStatusRecord, FriendRecord, InboxRecord, UserRecord } from './records';
 
 /** Ảnh chụp bất biến của toàn bộ dữ liệu tại một thời điểm, kèm sổ nợ đã tính. UI chỉ đọc từ đây. */
 export class AppSnapshot {
   private readonly userMap = new Map<string, UserRecord>();
-  private readonly groupList: readonly GroupRecord[];
-  /** Mọi thành viên từng ở nhóm, theo thứ tự: dùng để chia hoá đơn. */
-  private readonly allMembers = new Map<string, string[]>();
-  /** Thành viên hiện tại: dùng cho giao diện, quyền và hoá đơn mới. */
-  private readonly members = new Map<string, string[]>();
   private readonly billRecords = new Map<string, BillRecord>();
+  /** Hoá đơn mới nhất trước (theo ngày chi, rồi lúc sửa). */
+  private readonly billOrder: readonly BillRecord[];
   private readonly inboxList: readonly InboxRecord[];
   private readonly friendList: readonly FriendRecord[];
   private readonly ledgerValue: Ledger;
 
   constructor(
     users: readonly UserRecord[],
-    groups: readonly GroupRecord[],
     bills: readonly BillRecord[],
     statuses: readonly DebtStatusRecord[],
     inbox: readonly InboxRecord[],
     friends: readonly FriendRecord[] = [],
   ) {
     for (const u of users) this.userMap.set(u.id, u);
-    this.groupList = [...groups];
-    for (const g of groups) {
-      this.allMembers.set(g.id, [...g.memberOrder]);
-      this.members.set(g.id, g.memberOrder.filter((id) => g.activeMemberIds.includes(id)));
-    }
     const domainBills: Bill[] = [];
     for (const b of bills) {
       this.billRecords.set(b.id, b);
@@ -38,6 +29,7 @@ export class AppSnapshot {
         // Dữ liệu hỏng thì bỏ qua hoá đơn đó thay vì làm sập cả app.
       }
     }
+    this.billOrder = [...bills].sort((a, b) => b.createdAt - a.createdAt || b.updatedAt - a.updatedAt);
     const st = new Map<string, DebtStatus>();
     for (const s of statuses) {
       const parsed = parseDebtStatus(s.status);
@@ -45,7 +37,7 @@ export class AppSnapshot {
     }
     this.inboxList = [...inbox].sort((a, b) => b.createdAt - a.createdAt);
     this.friendList = [...friends];
-    this.ledgerValue = new Ledger(this.allMembers, domainBills, st);
+    this.ledgerValue = new Ledger(domainBills, st);
   }
 
   ledger(): Ledger {
@@ -72,26 +64,20 @@ export class AppSnapshot {
     return toTarget(this.userMap.get(userId));
   }
 
-  groupsOf(userId: string): GroupRecord[] {
-    return this.groupList.filter((g) => this.membersOf(g.id).includes(userId));
-  }
-
-  group(id: string): GroupRecord | undefined {
-    return this.groupList.find((g) => g.id === id);
-  }
-
-  /** Thành viên hiện tại của nhóm. */
-  membersOf(groupId: string): readonly string[] {
-    return this.members.get(groupId) ?? [];
-  }
-
-  /** Mọi người từng ở nhóm, kể cả đã rời: thứ tự chia hoá đơn. */
-  allMembersOf(groupId: string): readonly string[] {
-    return this.allMembers.get(groupId) ?? [];
+  /** Mọi hoá đơn mình thấy, mới nhất trước. */
+  bills(): readonly BillRecord[] {
+    return this.billOrder;
   }
 
   billRecord(billId: string): BillRecord | undefined {
     return this.billRecords.get(billId);
+  }
+
+  /** Người trong hoá đơn theo thứ tự hiển thị: người trả, rồi người tham gia, rồi người tạo (nếu khác). */
+  peopleOf(billId: string): string[] {
+    const b = this.billRecords.get(billId);
+    if (!b) return [];
+    return [...new Set([b.payerId, ...b.participants, ...b.memberIds])];
   }
 
   inboxOf(userId: string): InboxRecord[] {
@@ -115,32 +101,27 @@ export class AppSnapshot {
     return this.friendList.some((f) => f.id === id);
   }
 
-  /**
-   * Gợi ý kết bạn: tài khoản từng ở chung nhóm với mình nhưng chưa là bạn, người chung nhiều nhóm hơn lên trước.
-   */
-  friendSuggestions(me: string): { user: UserRecord; sharedGroups: number }[] {
+  /** Gợi ý kết bạn: tài khoản từng chung hoá đơn với mình nhưng chưa là bạn, chung nhiều hơn lên trước. */
+  friendSuggestions(me: string): { user: UserRecord; sharedBills: number }[] {
     const count = new Map<string, number>();
-    for (const g of this.groupList) {
-      if (!this.membersOf(g.id).includes(me)) continue;
-      for (const id of g.memberOrder) {
+    for (const b of this.billOrder) {
+      if (!b.memberIds.includes(me)) continue;
+      for (const id of new Set(b.memberIds)) {
         if (id === me) continue;
         count.set(id, (count.get(id) ?? 0) + 1);
       }
     }
-    const out: { user: UserRecord; sharedGroups: number }[] = [];
+    const out: { user: UserRecord; sharedBills: number }[] = [];
     for (const [id, n] of count) {
       const u = this.userMap.get(id);
       if (!u || u.guest || this.isFriend(id)) continue;
-      out.push({ user: u, sharedGroups: n });
+      out.push({ user: u, sharedBills: n });
     }
-    return out.sort((a, b) => b.sharedGroups - a.sharedGroups || a.user.name.localeCompare(b.user.name, 'vi'));
+    return out.sort((a, b) => b.sharedBills - a.sharedBills || a.user.name.localeCompare(b.user.name, 'vi'));
   }
 
-  /** Số nhóm mình và người kia cùng đang ở. */
-  sharedGroupCount(me: string, other: string): number {
-    return this.groupList.filter((g) => {
-      const m = this.membersOf(g.id);
-      return m.includes(me) && m.includes(other);
-    }).length;
+  /** Số hoá đơn có cả hai người. */
+  sharedBillCount(me: string, other: string): number {
+    return this.billOrder.filter((b) => b.memberIds.includes(me) && b.memberIds.includes(other)).length;
   }
 }

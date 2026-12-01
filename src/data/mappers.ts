@@ -8,7 +8,7 @@ export function toBill(r: BillRecord): Bill {
     subtotal: Math.max(0, r.subtotal ?? 0),
     participants: r.participants ?? [],
   });
-  return new Bill(r.id, r.groupId, r.title, r.createdAt, r.createdBy, spec, parseCategory(r.category));
+  return new Bill(r.id, r.title, r.createdAt, r.createdBy, spec, parseCategory(r.category));
 }
 
 export function toTarget(u: UserRecord | null | undefined): PaymentTarget | null {

@@ -4,8 +4,8 @@ rules_version = '2';
 // khi client bị sửa: ai đọc được gì, ai ghi được gì, và máy trạng thái khoản nợ.
 //
 // Dữ liệu tiền (chia thế nào, ai nợ ai) KHÔNG kiểm ở đây vì rules không chạy được SplitEngine.
-// Những kiểm tra cần tính tiền (không rời nhóm khi còn nợ, không xoá nhóm khi chưa tất toán…)
-// vẫn là của client, đúng như bản Express cũ.
+// Những kiểm tra cần tính tiền (không xoá hoá đơn đang trả dở, không bỏ người đã được xác nhận trả…)
+// vẫn là của client. Không có nhóm: mỗi hoá đơn tự mang memberIds (người tạo + người trả + người tham gia).
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -17,18 +17,31 @@ service cloud.firestore {
       return request.auth.uid;
     }
 
-    function groupPath(groupId) {
-      return /databases/$(database)/documents/groups/$(groupId);
+    function billPath(billId) {
+      return /databases/$(database)/documents/bills/$(billId);
     }
 
-    function isActiveMember(groupId) {
-      return signedIn() && exists(groupPath(groupId))
-        && me() in get(groupPath(groupId)).data.activeMemberIds;
+    function billOf(billId) {
+      return get(billPath(billId)).data;
     }
 
-    function isGroupCreator(groupId) {
-      return signedIn() && exists(groupPath(groupId))
-        && get(groupPath(groupId)).data.createdBy == me();
+    function inBill(bill) {
+      return signedIn() && me() in bill.memberIds;
+    }
+
+    // Hoá đơn hợp lệ: đúng các trường, memberIds đúng bằng {người tạo, người trả} ∪ người tham gia, không trùng.
+    function validBill(d) {
+      return d.keys().hasOnly(['title', 'payerId', 'subtotal', 'participants', 'memberIds', 'category',
+                               'createdBy', 'createdAt', 'updatedAt'])
+        && d.title is string && d.title.size() > 0 && d.title.size() <= 100
+        && d.payerId is string
+        && d.subtotal is int && d.subtotal > 0
+        && d.participants is list && d.participants.size() > 0 && d.participants.size() <= 50
+        && d.participants.toSet().size() == d.participants.size()
+        && d.memberIds is list && d.memberIds.size() <= 50
+        && d.memberIds.toSet().size() == d.memberIds.size()
+        && d.memberIds.toSet() == [d.createdBy, d.payerId].toSet().union(d.participants.toSet())
+        && d.createdAt is int && d.updatedAt is int;
     }
 
     // ---------------------------------------------------------------- tài khoản
@@ -97,122 +110,40 @@ service cloud.firestore {
       allow delete: if signedIn() && get(/databases/$(database)/documents/phones/$(phone)).data.uid == me();
     }
 
-    // ---------------------------------------------------------------- nhóm
-
-    match /groups/{groupId} {
-      // Chỉ thành viên hiện tại thấy nhóm. Truy vấn phải có where('activeMemberIds', 'array-contains', uid).
-      allow get, list: if signedIn() && me() in resource.data.activeMemberIds;
-
-      allow create: if signedIn()
-        && request.resource.data.createdBy == me()
-        && request.resource.data.memberOrder[0] == me()
-        && request.resource.data.activeMemberIds[0] == me()
-        && request.resource.data.activeMemberIds.hasOnly(request.resource.data.memberOrder)
-        && request.resource.data.inviteCode is string
-        && getAfter(/databases/$(database)/documents/inviteCodes/$(request.resource.data.inviteCode)).data.groupId == groupId;
-
-      allow update: if signedIn() && (
-        // Thành viên thêm một người. memberOrder chỉ được nối thêm, không đổi chỗ người cũ.
-        (
-          me() in resource.data.activeMemberIds
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberOrder', 'activeMemberIds'])
-          && request.resource.data.activeMemberIds.hasAll(resource.data.activeMemberIds)
-          && request.resource.data.activeMemberIds.size() == resource.data.activeMemberIds.size() + 1
-          && request.resource.data.memberOrder.hasAll(resource.data.memberOrder)
-          && request.resource.data.memberOrder.size() <= resource.data.memberOrder.size() + 1
-        )
-        // Tự vào bằng mã mời: joinProofs/{uid}.code phải đúng mã của nhóm.
-        || (
-          !(me() in resource.data.activeMemberIds)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberOrder', 'activeMemberIds'])
-          && request.resource.data.activeMemberIds.hasAll(resource.data.activeMemberIds)
-          && me() in request.resource.data.activeMemberIds
-          && request.resource.data.activeMemberIds.size() == resource.data.activeMemberIds.size() + 1
-          && request.resource.data.memberOrder.hasAll(resource.data.memberOrder)
-          && request.resource.data.memberOrder.size() <= resource.data.memberOrder.size() + 1
-          && getAfter(/databases/$(database)/documents/joinProofs/$(me())).data.code == resource.data.inviteCode
-        )
-        // Người tạo nhóm xoá một thành viên khác.
-        || (
-          resource.data.createdBy == me()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activeMemberIds'])
-          && me() in request.resource.data.activeMemberIds
-          && request.resource.data.activeMemberIds.hasOnly(resource.data.activeMemberIds)
-          && request.resource.data.activeMemberIds.size() == resource.data.activeMemberIds.size() - 1
-        )
-        // Tự rời nhóm; người tạo rời thì được chuyển quyền cho một thành viên còn lại.
-        || (
-          me() in resource.data.activeMemberIds
-          && !(me() in request.resource.data.activeMemberIds)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activeMemberIds', 'createdBy'])
-          && request.resource.data.activeMemberIds.hasOnly(resource.data.activeMemberIds)
-          && request.resource.data.activeMemberIds.size() == resource.data.activeMemberIds.size() - 1
-          && (
-            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['createdBy'])
-            || (resource.data.createdBy == me() && request.resource.data.createdBy in request.resource.data.activeMemberIds)
-          )
-        )
-      );
-
-      allow delete: if signedIn() && resource.data.createdBy == me();
-    }
-
-    // code → groupId, để vào nhóm bằng mã mà không cần liệt kê nhóm.
-    match /inviteCodes/{code} {
-      allow get: if signedIn();
-      allow list: if false;
-      allow create: if signedIn()
-        && request.resource.data.groupId is string
-        && getAfter(groupPath(request.resource.data.groupId)).data.createdBy == me()
-        && getAfter(groupPath(request.resource.data.groupId)).data.inviteCode == code;
-      allow update: if false;
-      allow delete: if signedIn() && isGroupCreator(resource.data.groupId);
-    }
-
-    // Bằng chứng người vào nhóm biết mã mời. Rules của groups đọc bằng getAfter(); client không đọc lại.
-    match /joinProofs/{userId} {
-      allow create, update: if signedIn() && userId == me() && request.resource.data.code is string;
-      allow read, delete: if false;
-    }
-
     // ---------------------------------------------------------------- hoá đơn
 
     match /bills/{billId} {
+      // Chỉ người trong hoá đơn thấy. Truy vấn phải có where('memberIds', 'array-contains', uid).
       // resource == null: tài liệu chưa có → trả "không tồn tại" thay vì lỗi quyền (id không đoán được).
-      allow get: if resource == null || isActiveMember(resource.data.groupId);
-      allow list: if isActiveMember(resource.data.groupId);
+      allow get: if resource == null || inBill(resource.data);
+      allow list: if inBill(resource.data);
 
-      allow create: if isActiveMember(request.resource.data.groupId)
+      allow create: if signedIn()
         && request.resource.data.createdBy == me()
-        && request.resource.data.payerId is string
-        && request.resource.data.title is string;
+        && validBill(request.resource.data);
 
-      // Chỉ người tạo hoặc người trả sửa; không chuyển hoá đơn sang nhóm khác hay đổi người tạo.
-      allow update: if isActiveMember(resource.data.groupId)
+      // Chỉ người tạo hoặc người trả sửa; không đổi người tạo.
+      allow update: if signedIn()
         && (resource.data.createdBy == me() || resource.data.payerId == me())
-        && request.resource.data.groupId == resource.data.groupId
-        && request.resource.data.createdBy == resource.data.createdBy;
+        && request.resource.data.createdBy == resource.data.createdBy
+        && validBill(request.resource.data);
 
-      allow delete: if resource.data.createdBy == me()
-        || resource.data.payerId == me()
-        || isGroupCreator(resource.data.groupId);
+      allow delete: if signedIn() && (resource.data.createdBy == me() || resource.data.payerId == me());
     }
 
     match /debtStatuses/{key} {
       // Khoản chưa có bản ghi = PENDING; đọc tài liệu chưa có phải cho qua (transaction của máy trạng thái).
-      allow get: if resource == null || isActiveMember(resource.data.groupId);
-      allow list: if isActiveMember(resource.data.groupId);
+      // Truy vấn phải có where('billId', '==', id) để rules tra được hoá đơn.
+      allow get: if resource == null || inBill(billOf(resource.data.billId));
+      allow list: if inBill(billOf(resource.data.billId));
 
       // Máy trạng thái (PaymentStateMachine): người nợ báo đã chuyển; người được trả xác nhận hoặc báo chưa nhận.
       allow create, update: if signedIn()
-        && request.resource.data.keys().hasOnly(['billId', 'groupId', 'debtorId', 'status', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['billId', 'debtorId', 'status', 'updatedAt'])
         && key == request.resource.data.billId + ':' + request.resource.data.debtorId
-        && exists(/databases/$(database)/documents/bills/$(request.resource.data.billId))
-        && request.resource.data.groupId
-          == get(/databases/$(database)/documents/bills/$(request.resource.data.billId)).data.groupId
-        && isActiveMember(request.resource.data.groupId)
-        && request.resource.data.debtorId
-          != get(/databases/$(database)/documents/bills/$(request.resource.data.billId)).data.payerId
+        && exists(billPath(request.resource.data.billId))
+        && request.resource.data.debtorId in billOf(request.resource.data.billId).participants
+        && request.resource.data.debtorId != billOf(request.resource.data.billId).payerId
         && (
           (
             me() == request.resource.data.debtorId
@@ -220,7 +151,7 @@ service cloud.firestore {
             && (resource == null || resource.data.status in ['PENDING', 'DISPUTED'])
           )
           || (
-            me() == get(/databases/$(database)/documents/bills/$(request.resource.data.billId)).data.payerId
+            me() == billOf(request.resource.data.billId).payerId
             && (
               (request.resource.data.status == 'CONFIRMED' && (resource == null || resource.data.status != 'CONFIRMED'))
               || (request.resource.data.status == 'DISPUTED' && resource != null && resource.data.status == 'MARKED_PAID')
@@ -228,18 +159,12 @@ service cloud.firestore {
           )
         );
 
-      // Xoá khi sửa hoá đơn (quay về PENDING) hoặc khi xoá hoá đơn / nhóm. Khoản đã xác nhận chỉ mất khi xoá nhóm.
-      allow delete: if signedIn() && (
-        isGroupCreator(resource.data.groupId)
-        || (
-          resource.data.status != 'CONFIRMED'
-          && exists(/databases/$(database)/documents/bills/$(resource.data.billId))
-          && (
-            get(/databases/$(database)/documents/bills/$(resource.data.billId)).data.createdBy == me()
-            || get(/databases/$(database)/documents/bills/$(resource.data.billId)).data.payerId == me()
-          )
-        )
-      );
+      // Người tạo / người trả xoá khi sửa hoá đơn (quay về PENDING) hoặc khi xoá hoá đơn.
+      // Khoản đã xác nhận chỉ mất cùng lúc với chính hoá đơn (cùng một batch).
+      allow delete: if signedIn()
+        && exists(billPath(resource.data.billId))
+        && (billOf(resource.data.billId).createdBy == me() || billOf(resource.data.billId).payerId == me())
+        && (resource.data.status != 'CONFIRMED' || !existsAfter(billPath(resource.data.billId)));
     }
 
     // ---------------------------------------------------------------- hộp thư

@@ -10,24 +10,23 @@ import {
   where,
 } from 'firebase/firestore';
 import { AppSnapshot } from './AppSnapshot';
-import { billFrom, friendFrom, groupFrom, inboxFrom, statusFrom, userFrom } from './docs';
-import type { BillRecord, DebtStatusRecord, FriendRecord, GroupRecord, InboxRecord, UserRecord } from './records';
+import { billFrom, friendFrom, inboxFrom, statusFrom, userFrom } from './docs';
+import type { BillRecord, DebtStatusRecord, FriendRecord, InboxRecord, UserRecord } from './records';
 
 const INBOX_LIMIT = 200;
+const MAX_RETRY = 5;
 
-interface GroupWatch {
-  bills?: BillRecord[];
+interface StatusWatch {
   statuses?: DebtStatusRecord[];
-  unsubs: Unsubscribe[];
+  unsub: Unsubscribe;
 }
 
 /**
  * Nghe Firestore và gộp mọi nguồn thành một AppSnapshot:
- *   - tài khoản của mình và của mọi người từng ở các nhóm mình đang tham gia (từng tài liệu một: users không cho liệt kê)
- *   - nhóm mình đang là thành viên
- *   - hoá đơn và trạng thái khoản nợ của từng nhóm đó
- *   - hộp thư của mình
- *   - danh sách bạn bè của mình (users/{uid}/friends) và tài khoản của từng người bạn
+ *   - hoá đơn có mình trong memberIds (người tạo, người trả hoặc người tham gia)
+ *   - trạng thái khoản nợ của từng hoá đơn đó
+ *   - tài khoản của mình, của mọi người trong các hoá đơn đó và của bạn bè (từng tài liệu: users không cho liệt kê)
+ *   - hộp thư và danh sách bạn bè của mình
  * Chỉ phát snapshot khi mọi nguồn đã trả kết quả đầu tiên, để sổ nợ không bao giờ tính trên dữ liệu thiếu.
  */
 export function watchSnapshot(
@@ -41,8 +40,9 @@ export function watchSnapshot(
 
   const users = new Map<string, UserRecord | null>(); // null = đã hỏi nhưng không có / không đọc được
   const userUnsubs = new Map<string, Unsubscribe>();
-  let groups: GroupRecord[] | undefined;
-  const groupWatches = new Map<string, GroupWatch>();
+  let bills: BillRecord[] | undefined;
+  let confirmedBills = new Set<string>();
+  const statusWatches = new Map<string, StatusWatch>();
   let inbox: InboxRecord[] | undefined;
   let friends: FriendRecord[] | undefined;
 
@@ -53,16 +53,17 @@ export function watchSnapshot(
 
   const neededUserIds = (): Set<string> => {
     const ids = new Set<string>([uid]);
-    for (const g of groups ?? []) for (const id of g.memberOrder) ids.add(id);
+    for (const b of bills ?? []) for (const id of b.memberIds) ids.add(id);
     for (const f of friends ?? []) ids.add(f.id);
     return ids;
   };
 
   const ready = (): boolean => {
-    if (!groups || !inbox || !friends) return false;
-    for (const g of groups) {
-      const w = groupWatches.get(g.id);
-      if (!w || !w.bills || !w.statuses) return false;
+    if (!bills || !inbox || !friends) return false;
+    for (const b of bills) {
+      // Hoá đơn vừa tạo, chưa lên server thì chưa có khoản nào được trả: chưa cần chờ trạng thái.
+      const w = statusWatches.get(b.id);
+      if (w ? !w.statuses : confirmedBills.has(b.id)) return false;
     }
     for (const id of neededUserIds()) if (!users.has(id)) return false;
     return true;
@@ -71,16 +72,11 @@ export function watchSnapshot(
   const flush = () => {
     scheduled = false;
     if (closed || !ready()) return;
-    const bills: BillRecord[] = [];
     const statuses: DebtStatusRecord[] = [];
-    for (const g of groups as GroupRecord[]) {
-      const w = groupWatches.get(g.id) as GroupWatch;
-      bills.push(...(w.bills as BillRecord[]));
-      statuses.push(...(w.statuses as DebtStatusRecord[]));
-    }
+    for (const b of bills as BillRecord[]) statuses.push(...(statusWatches.get(b.id)?.statuses ?? []));
     const known = [...users.values()].filter((u): u is UserRecord => u != null);
     try {
-      emit(new AppSnapshot(known, groups as GroupRecord[], bills, statuses, inbox as InboxRecord[], friends));
+      emit(new AppSnapshot(known, bills as BillRecord[], statuses, inbox as InboxRecord[], friends));
     } catch (e) {
       report(e);
     }
@@ -122,66 +118,61 @@ export function watchSnapshot(
   };
 
   /**
-   * Bills và debtStatuses của một nhóm được rules cho đọc khi mình là thành viên theo server.
-   * Nên chỉ gắn khi tài liệu nhóm đã được server xác nhận (không còn ghi chờ), và thử lại nếu bị từ chối
-   * trong lúc nhóm vẫn còn trong danh sách (trễ nhịp giữa hai truy vấn).
+   * debtStatuses của một hoá đơn được rules cho đọc khi mình nằm trong memberIds của hoá đơn theo server.
+   * Nên chỉ gắn khi hoá đơn đã được server xác nhận (không còn ghi chờ), và thử lại nếu bị từ chối trong lúc
+   * hoá đơn vẫn còn trong danh sách (trễ nhịp giữa hai truy vấn). Hết lượt thử thì coi như chưa có khoản nào trả.
    */
-  const MAX_RETRY = 5;
-  const attachGroup = (groupId: string, attempt: number) => {
-    const w: GroupWatch = { unsubs: [] };
-    groupWatches.set(groupId, w);
-    const onErr = (e: unknown) => {
-      if (!isDenied(e)) return report(e);
-      // Bị từ chối: hoặc mình vừa rời nhóm (danh sách nhóm sắp bỏ nhóm này), hoặc server chưa kịp thấy nhóm.
-      w.unsubs.forEach((u) => u());
-      if (groupWatches.get(groupId) === w) groupWatches.delete(groupId);
-      if (!closed && attempt < MAX_RETRY) {
+  const attachStatuses = (billId: string, attempt: number) => {
+    const w: StatusWatch = { unsub: () => {} };
+    statusWatches.set(billId, w);
+    w.unsub = onSnapshot(
+      query(collection(db, 'debtStatuses'), where('billId', '==', billId)),
+      (s) => {
+        w.statuses = s.docs.map(statusFrom);
+        schedule();
+      },
+      (e) => {
+        if (!isDenied(e)) {
+          w.statuses = w.statuses ?? [];
+          schedule();
+          return report(e);
+        }
+        if (statusWatches.get(billId) !== w) return;
+        const stillThere = () => !closed && (bills ?? []).some((b) => b.id === billId);
+        if (attempt >= MAX_RETRY) {
+          w.statuses = [];
+          schedule();
+          return;
+        }
+        statusWatches.delete(billId);
         setTimeout(() => {
-          if (!closed && !groupWatches.has(groupId) && (groups ?? []).some((g) => g.id === groupId)) {
-            attachGroup(groupId, attempt + 1);
-          }
+          if (stillThere() && !statusWatches.has(billId)) attachStatuses(billId, attempt + 1);
+          else schedule();
         }, 300 * (attempt + 1));
-      }
-    };
-    w.unsubs.push(
-      onSnapshot(
-        query(collection(db, 'bills'), where('groupId', '==', groupId)),
-        (s) => {
-          w.bills = s.docs.map(billFrom);
-          schedule();
-        },
-        onErr,
-      ),
-      onSnapshot(
-        query(collection(db, 'debtStatuses'), where('groupId', '==', groupId)),
-        (s) => {
-          w.statuses = s.docs.map(statusFrom);
-          schedule();
-        },
-        onErr,
-      ),
+      },
     );
   };
 
-  const syncGroups = (list: GroupRecord[], confirmed: ReadonlySet<string>) => {
-    const ids = new Set(list.map((g) => g.id));
-    for (const g of list) {
-      if (!groupWatches.has(g.id) && confirmed.has(g.id)) attachGroup(g.id, 0);
+  const syncStatuses = () => {
+    const ids = new Set((bills ?? []).map((b) => b.id));
+    for (const id of ids) {
+      if (!statusWatches.has(id) && confirmedBills.has(id)) attachStatuses(id, 0);
     }
-    for (const [id, w] of groupWatches) {
+    for (const [id, w] of statusWatches) {
       if (ids.has(id)) continue;
-      w.unsubs.forEach((u) => u());
-      groupWatches.delete(id);
+      w.unsub();
+      statusWatches.delete(id);
     }
   };
 
-  const unsubGroups = onSnapshot(
-    query(collection(db, 'groups'), where('activeMemberIds', 'array-contains', uid)),
+  const unsubBills = onSnapshot(
+    query(collection(db, 'bills'), where('memberIds', 'array-contains', uid)),
     // includeMetadataChanges: cần biết lúc ghi chờ (hasPendingWrites) chuyển thành đã được server xác nhận.
     { includeMetadataChanges: true },
     (s) => {
-      groups = s.docs.map(groupFrom);
-      syncGroups(groups, new Set(s.docs.filter((d) => !d.metadata.hasPendingWrites).map((d) => d.id)));
+      bills = s.docs.map(billFrom);
+      confirmedBills = new Set(s.docs.filter((d) => !d.metadata.hasPendingWrites).map((d) => d.id));
+      syncStatuses();
       syncUsers();
       schedule();
     },
@@ -210,23 +201,22 @@ export function watchSnapshot(
       schedule();
     },
     (e) => {
-      // Rules chưa có friends (bản cũ trên server) thì coi như chưa có bạn, không chặn cả app.
       friends = [];
       if (!isDenied(e)) report(e);
       schedule();
     },
   );
 
-  syncUsers(); // tài khoản của chính mình, trước cả khi biết nhóm
+  syncUsers(); // tài khoản của chính mình, trước cả khi biết hoá đơn
 
   return () => {
     closed = true;
-    unsubGroups();
+    unsubBills();
     unsubInbox();
     unsubFriends();
     userUnsubs.forEach((u) => u());
-    groupWatches.forEach((w) => w.unsubs.forEach((u) => u()));
+    statusWatches.forEach((w) => w.unsub());
     userUnsubs.clear();
-    groupWatches.clear();
+    statusWatches.clear();
   };
 }

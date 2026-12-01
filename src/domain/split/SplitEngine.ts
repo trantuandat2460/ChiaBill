@@ -12,7 +12,7 @@ import type { ShareLine } from '../model/types';
  * Bất biến: tổng các phần = tổng hoá đơn; mọi phần ≥ 0; cùng đầu vào thì cùng kết quả.
  *
  * @param spec        nội dung hoá đơn
- * @param memberOrder thứ tự thành viên của nhóm; quyết định thứ tự dòng và ai nhận đồng dư
+ * @param memberOrder thứ tự người trong hoá đơn (spec.participants đã lưu); quyết định thứ tự dòng và ai nhận đồng dư
  */
 export function split(spec: BillSpec, memberOrder: readonly string[]): SplitResult {
   const people = inOrder(memberOrder, spec.participants);

@@ -51,13 +51,6 @@ export function parseCategory(s: string | null | undefined): Category {
   return CATEGORIES.find((c) => c === s) ?? 'KHAC';
 }
 
-/** Một lần chuyển khoản đề xuất khi tất toán nhóm. */
-export interface Transfer {
-  readonly fromId: string;
-  readonly toId: string;
-  readonly amount: number;
-}
-
 /** Phần của một người trong một hoá đơn. */
 export interface ShareLine {
   readonly memberId: string;
@@ -69,7 +62,6 @@ export interface ShareLine {
 export interface Debt {
   readonly key: string;
   readonly billId: string;
-  readonly groupId: string;
   readonly debtorId: string;
   readonly creditorId: string;
   readonly amount: number;

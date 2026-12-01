@@ -34,7 +34,7 @@ export function format(normalized: string | null | undefined): string {
   return normalized.substring(0, 4) + ' ' + normalized.substring(4, 7) + ' ' + normalized.substring(7);
 }
 
-/** 0912345678 → 0912 ••• 678, dùng khi hiện cho người chưa cùng nhóm. */
+/** 0912345678 → 0912 ••• 678, dùng khi hiện cho người chưa là bạn. */
 export function masked(normalized: string | null | undefined): string {
   if (normalized == null || normalized.length !== 10) return '';
   return normalized.substring(0, 4) + ' ••• ' + normalized.substring(7);

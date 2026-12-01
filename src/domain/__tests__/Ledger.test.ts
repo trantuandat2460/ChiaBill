@@ -1,20 +1,17 @@
 import { Bill } from '../model/Bill';
 import { BillSpec } from '../model/BillSpec';
 import { type DebtStatus, debtKeyOf } from '../model/types';
-import { DebtSimplifier } from '../ledger/DebtSimplifier';
 import { Ledger } from '../ledger/Ledger';
 import { PaymentStateMachine as PSM } from '../ledger/PaymentStateMachine';
-import { JavaRandom } from './javaRandom';
 
 const G = ['dat', 'minh', 'lan', 'hung'];
 
 function demo(st: Map<string, DebtStatus>): Ledger {
-  const gm = new Map([['g1', G]]);
   const bills = [
-    new Bill('b1', 'g1', 'Lẩu', 1, 'minh', new BillSpec({ payerId: 'minh', subtotal: 1_140_000, participants: G })),
-    new Bill('b3', 'g1', 'Xăng', 2, 'lan', new BillSpec({ payerId: 'lan', subtotal: 420_000, participants: G })),
+    new Bill('b1', 'Lẩu', 1, 'minh', new BillSpec({ payerId: 'minh', subtotal: 1_140_000, participants: G })),
+    new Bill('b3', 'Xăng', 2, 'lan', new BillSpec({ payerId: 'lan', subtotal: 420_000, participants: G })),
   ];
-  return new Ledger(gm, bills, st);
+  return new Ledger(bills, st);
 }
 
 describe('Ledger', () => {
@@ -25,57 +22,30 @@ describe('Ledger', () => {
     expect(d?.creditorId).toBe('minh');
     expect(d?.amount).toBe(285_000);
     expect(d?.status).toBe('PENDING');
-    expect(l.owedBy('dat', 'g1')).toBe(285_000 + 105_000);
+    expect(l.owedBy('dat')).toBe(285_000 + 105_000);
+    expect(l.owedBy('dat', 'b3')).toBe(105_000);
+    expect(l.owedTo('minh')).toBe(3 * 285_000);
+    expect(l.openDebtCount('b1')).toBe(3);
   });
 
   it('khoản đã xác nhận không tính vào số dư', () => {
     const l = demo(new Map<string, DebtStatus>([[debtKeyOf('b3', 'dat'), 'CONFIRMED']]));
-    expect(l.owedBy('dat', 'g1')).toBe(285_000);
+    expect(l.owedBy('dat')).toBe(285_000);
+    expect(l.openDebtCount('b3')).toBe(2);
   });
 
-  it('tất toán gộp về ít giao dịch', () => {
-    const l = demo(new Map());
-    const t = l.settlement('g1');
-    expect(t.length).toBeLessThanOrEqual(3);
-    const net = new Map(l.netBalances('g1'));
-    for (const x of t) {
-      net.set(x.fromId, (net.get(x.fromId) as number) + x.amount);
-      net.set(x.toId, (net.get(x.toId) as number) - x.amount);
-    }
-    for (const v of net.values()) expect(v).toBe(0);
+  it('đồng dư về người đứng đầu danh sách tham gia của chính hoá đơn', () => {
+    const order = ['lan', 'dat', 'minh'];
+    const b = new Bill('b9', 'Taxi', 3, 'dat', new BillSpec({ payerId: 'dat', subtotal: 100, participants: order }));
+    const l = new Ledger([b], new Map());
+    expect(l.splitOf('b9')?.lines.map((x) => [x.memberId, x.amount])).toEqual([['lan', 34], ['dat', 33], ['minh', 33]]);
+    expect(l.debt(debtKeyOf('b9', 'lan'))?.amount).toBe(34);
   });
 
-  it('vòng tròn triệt tiêu', () => {
-    expect(DebtSimplifier.simplify(new Map([['a', 0], ['b', 0], ['c', 0]]))).toHaveLength(0);
-  });
-
-  it('tổng số dư khác không bị từ chối', () => {
-    expect(() => DebtSimplifier.simplify(new Map([['a', 10], ['b', -9]]))).toThrow();
-  });
-
-  it('property: tối giản nợ luôn về không', () => {
-    const r = new JavaRandom(99);
-    for (let k = 0; k < 5000; k++) {
-      const n = 2 + r.nextInt(12);
-      const net = new Map<string, number>();
-      let sum = 0;
-      for (let i = 0; i < n - 1; i++) {
-        const v = r.nextInt(5) === 0 ? 0 : r.nextInt(2_000_000) - 1_000_000;
-        net.set('u' + i, v);
-        sum += v;
-      }
-      net.set('u' + (n - 1), -sum);
-      const nonZero = [...net.values()].filter((v) => v !== 0).length;
-      const t = DebtSimplifier.simplify(net);
-      expect(t.length).toBeLessThanOrEqual(Math.max(0, nonZero - 1));
-      const left = new Map(net);
-      for (const x of t) {
-        expect(x.amount).toBeGreaterThan(0);
-        left.set(x.fromId, (left.get(x.fromId) as number) + x.amount);
-        left.set(x.toId, (left.get(x.toId) as number) - x.amount);
-      }
-      for (const v of left.values()) expect(v + 0).toBe(0); // +0 gộp -0
-    }
+  it('người trả không chia phần thì không nợ chính mình, phần 0đ không thành khoản nợ', () => {
+    const b = new Bill('b7', 'Quà', 4, 'dat', new BillSpec({ payerId: 'dat', subtotal: 2, participants: ['minh', 'lan', 'hung'] }));
+    const l = new Ledger([b], new Map());
+    expect(l.debtsOfBill('b7').map((d) => [d.debtorId, d.amount])).toEqual([['minh', 1], ['lan', 1]]);
   });
 
   it('máy trạng thái', () => {

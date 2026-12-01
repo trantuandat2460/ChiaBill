@@ -1,4 +1,4 @@
-# ChiaBill — chia tiền nhóm bằng VietQR
+# ChiaBill — chia hoá đơn bằng VietQR
 
 Mobile app for splitting shared expenses with **zero money drift**, settling debts by scanning a **VietQR code pre-filled with the exact amount**.
 
@@ -8,12 +8,12 @@ Mobile app for splitting shared expenses with **zero money drift**, settling deb
 
 - Sign up / log in with **phone number + password**. Find people by exact phone number only.
 - **Forgot password**: sign-up shows a one-time **recovery code** (`XXXX-XXXX-XXXX-XXXX`); *Quên mật khẩu?* on the login screen takes phone + code and sets a new password. A new code can be issued from the *Tôi* tab (needs the current password; the old code stops working).
-- **Friends** (tab *Bạn bè*): save people by phone number once, plus one-tap suggestions from people you already share a group with. *Tạo nhóm* lets you tap friends instead of searching again; people found by phone there are saved to friends (opt-out chip). The group's *Thêm thành viên* dialog lists friends who are not in the group yet. One-way: the other person is not asked and does not see it.
-- Groups: invite by phone number or 6-character invite code, guests (people without an account), leave / remove / delete group once everything is settled.
-- Bills: total amount split **equally** among the chosen participants, payer, category, spend date; history filterable by category, member and period.
-- **Bill from a photo**: on *Hoá đơn mới*, take or pick a photo of the paper receipt; Gemini (Firebase AI Logic) reads the total, date and shop name and fills the form. The user checks and saves; the photo is not stored.
+- **No groups.** Each bill is its own event (a hotpot dinner, a trip): *Thêm hoá đơn* → name it, enter the total, add people, pick who paid and who shares. The *Hoá đơn* tab (first tab) lists every bill you are in, newest first, with your share or how many people still owe you.
+- **People in a bill**: tap friends, search an exact phone number, or add a guest by name (no account). People found by phone are saved to friends (opt-out chip). The payer may share or just pay on behalf of others. Edits keep the existing people's order; new people are appended.
+- **Friends** (tab *Bạn bè*): save people by phone number once, plus one-tap suggestions from people you already share a bill with; *Thêm hoá đơn với …* opens a new bill with that friend already added. One-way: the other person is not asked and does not see it.
+- Bills: total amount split **equally** among the chosen participants, payer, category, spend date. Only the creator or the payer edits/deletes; a bill can be deleted before anyone is confirmed as paid, or once everyone is.
+- **Bill from a photo**: on *Thêm hoá đơn*, take or pick a photo of the paper receipt; Gemini (Firebase AI Logic) reads the total, date and shop name and fills the form. The user checks and saves; the photo is not stored.
 - Debts: one debt per participant towards the payer. The debtor pays by scanning the payer's VietQR (amount and transfer note pre-filled), taps *Tôi đã chuyển*; the payer confirms or disputes.
-- Settle screen: net balance per member and the fewest transfers to settle the group.
 - Receiving account: scan your bank's QR, pick a screenshot of it, paste the QR string, or type the account in; only the bank BIN, account number and holder name are kept.
 - Inbox + local notifications for new bills, edits, payments and reminders.
 
@@ -32,8 +32,8 @@ There is **no server to run**. Everything the Express backend did is either the 
 
 - Money is an **integer number of VND**, never a fraction.
 - A bill stores only its inputs: `subtotal`, `payerId`, `participants`. Per-person shares are **recomputed** by `SplitEngine` on every device, never stored.
-- **Equal split:** everyone gets `floor(total / n)`; the `total mod n` leftover đồng go one each to the first participants in group order. Shares differ by at most 1đ and always add up to the total. Example: 100.000đ for 3 people → 33.334 / 33.333 / 33.333.
-- Group order is `groups/{id}.memberOrder`: everyone who was ever in the group, append-only. That keeps old bills unchanged when people leave or rejoin.
+- **Equal split:** everyone gets `floor(total / n)`; the `total mod n` leftover đồng go one each to the first participants in the bill's own order (`bills/{id}.participants`). Shares differ by at most 1đ and always add up to the total. Example: 100.000đ for 3 people → 33.334 / 33.333 / 33.333.
+- That order is kept when a bill is edited (new people are appended), so editing never moves the leftover đồng to someone else.
 - No VAT, service fee or rounding step. (v0.3.0 also had itemised, custom-amount and percentage splits; they were removed.)
 
 Details: [architecture.md](architecture.md) §6–7.
@@ -107,7 +107,7 @@ npx expo start
 
 ### First run: create two accounts
 
-Register two accounts (two devices, or sign out/in). Account A: *Tạo nhóm* → search B by exact phone number → add. A adds a bill → B sees it in *Khoản nợ* and gets a notification. B pays by scanning the QR (A must first set a receiving account in *Tôi → Khai QR nhận tiền*), taps *Tôi đã chuyển*; A taps *Đã nhận tiền*.
+Register two accounts (two devices, or sign out/in). Account A: *Thêm hoá đơn* → enter the total → search B by exact phone number → *Thêm* → *Lưu hoá đơn*. B sees it in *Hoá đơn* and in *Khoản nợ* and gets a notification. B pays by scanning the QR (A must first set a receiving account in *Tôi → Khai QR nhận tiền*), taps *Tôi đã chuyển*; A taps *Đã nhận tiền*.
 
 ## Build an Android APK
 
@@ -118,19 +118,19 @@ npm run install:apk        # install build/chiabill.apk on the USB-connected pho
 npm run release:usb        # build and run the release variant directly on the USB-connected phone
 ```
 
-Everyone in a group should use the same app version: older builds still write bills with VAT / other split modes, which the current version reads as a plain equal split.
+Everyone should use the same app version: builds older than the “no groups” change write group-based bills that the current rules reject.
 
 ## Tests
 
 ```bash
-npm test                 # unit tests (41): domain (39) + UI draft logic (2)
-npm run test:int         # integration tests against the Firebase emulators (25): repository + Security Rules
+npm test                 # unit tests (73): domain, snapshot, receipt/recovery, UI draft and bill status logic
+npm run test:int         # integration tests against the Firebase emulators: repository + Security Rules
 npm run typecheck
 ```
 
-`npm test` covers the split engine (equal split edge cases plus 10 000 random bills: never off by 1đ, shares differ by at most 1đ, deterministic), ledger and debt simplifier (5 000 random nets), payment state machine, VietQR codec (round-trips), phone numbers and invite codes. Random tests use a re-implementation of `java.util.Random` with fixed seeds, so every run sees the same cases.
+`npm test` covers the split engine (equal split edge cases plus 10 000 random bills: never off by 1đ, shares differ by at most 1đ, deterministic), ledger, payment state machine, VietQR codec (round-trips), phone numbers and recovery codes. Random tests use a re-implementation of `java.util.Random` with fixed seeds, so every run sees the same cases.
 
-`npm run test:int` starts the Auth + Firestore emulators with the real `firestore.rules`, then drives the real repositories as several separate "devices": permissions, the payment state machine, leave/remove/delete rules, invite-code joins, and attempts to bypass the client by writing to Firestore directly.
+`npm run test:int` starts the Auth + Firestore emulators with the real `firestore.rules`, then drives the real repositories as several separate "devices": who can see a bill (`memberIds`), people added/removed on edit, the payment state machine, delete rules, guests, and attempts to bypass the client by writing to Firestore directly.
 
 Before merging, also check that the Android bundle builds: `npx expo export --platform android`.
 
@@ -138,7 +138,7 @@ Before merging, also check that the Android bundle builds: `npx expo export --pl
 
 ```
 src/
-  domain/      Pure TypeScript business rules (split engine, ledger, VietQR, phone, invite code). NO react-native / firebase imports.
+  domain/      Pure TypeScript business rules (split engine, ledger, VietQR, phone, recovery code). NO react-native / firebase imports.
   data/        Firestore repository, auth, snapshot builder (the only code that knows Firebase)
   state/       React context (auth + live snapshot), local notifications
   ui/          Theme, shared components, bill draft logic
@@ -154,7 +154,7 @@ See [architecture.md](architecture.md) for the data model and request flow, [AGE
 
 - **Push when the app is closed** needs FCM + a Cloud Function (Blaze plan). Today every new inbox document is turned into a local notification while the app is open or in the background; otherwise it waits in the inbox (tab *Tôi*).
 - **Offline writes**: React Native has no persistent Firestore cache, so the app needs a connection to start and to write. Realtime listeners keep the UI live while online.
-- **Money rules are enforced on the client** (and in the rules where they are not about amounts). Firestore Rules cannot run `SplitEngine`, so a hacked client could, for example, leave a group while owing money. Moving those checks into Cloud Functions is the next hardening step.
+- **Money rules are enforced on the client** (and in the rules where they are not about amounts). Firestore Rules cannot run `SplitEngine`, so a hacked client could, for example, delete a half-paid bill or drop a person whose payment was confirmed. Moving those checks into Cloud Functions is the next hardening step.
 - **Changing the split algorithm changes old bills**, because shares are recomputed rather than stored.
 - A user's bank account fields are readable by any signed-in user who knows their uid.
 - Avatars are initials on a fixed colour; photo upload is not planned.

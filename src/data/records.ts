@@ -4,10 +4,7 @@
  *
  *   users/{uid}                 tài khoản hoặc khách (id "guest-…")
  *   phones/{phone}              { uid }: tra cứu đúng số điện thoại, không liệt kê
- *   groups/{groupId}            memberOrder = mọi người từng ở nhóm (thứ tự chia), activeMemberIds = người hiện tại
- *   inviteCodes/{code}          { groupId }
- *   joinProofs/{uid}            { code }: bằng chứng biết mã mời, chỉ để security rules đối chiếu
- *   bills/{billId}              hoá đơn: tổng tiền + người tham gia (chia đều)
+ *   bills/{billId}              hoá đơn: tổng tiền + người tham gia (chia đều); memberIds = ai thấy hoá đơn
  *   debtStatuses/{billId:uid}   trạng thái khoản nợ; thiếu = PENDING
  *   inbox/{id}                  thông báo gửi tới một tài khoản
  *   users/{uid}/friends/{fid}   { addedAt }: danh bạ riêng của uid (một chiều, chỉ chủ đọc/ghi)
@@ -36,28 +33,19 @@ export function hasPaymentProfile(u: UserRecord | null | undefined): boolean {
   return !!u && u.bankBin != null && u.accountNo != null && u.accountNo !== '';
 }
 
-export interface GroupRecord {
-  id: string;
-  name: string;
-  /** Mã mời 6 ký tự, không trùng. Người có mã tự vào nhóm được (FR3). */
-  inviteCode: string | null;
-  createdBy: string;
-  createdAt: number;
-  /** Mọi người từng ở nhóm, theo thứ tự: dùng để chia hoá đơn. Chỉ thêm vào cuối, không bao giờ xoá. */
-  memberOrder: string[];
-  /** Thành viên hiện tại: dùng cho giao diện, quyền và hoá đơn mới. */
-  activeMemberIds: string[];
-}
-
 export interface BillRecord {
   id: string;
-  groupId: string;
   title: string;
   payerId: string;
   /** Tổng hoá đơn (VND). */
   subtotal: number;
-  /** Những người cùng chia đều. */
+  /** Những người cùng chia đều, theo thứ tự: đồng dư về người đứng đầu. Giữ thứ tự khi sửa. */
   participants: string[];
+  /**
+   * Mọi người thấy hoá đơn: người tạo, người trả, người tham gia. Truy vấn và rules dùng trường này
+   * (where memberIds array-contains uid).
+   */
+  memberIds: string[];
   /** Tên hằng của Category. */
   category: string;
   createdBy: string | null;
@@ -69,7 +57,6 @@ export interface DebtStatusRecord {
   /** billId:debtorId */
   key: string;
   billId: string;
-  groupId: string;
   debtorId: string;
   status: string;
   updatedAt: number;

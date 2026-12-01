@@ -126,7 +126,7 @@ export default function Login() {
             {mode === "register" && (
               <Text style={{ color: colors.muted, fontSize: 12 }}>
                 Người khác sẽ tìm thấy bạn bằng số điện thoại này để thêm vào
-                nhóm. Mật khẩu tối thiểu 6 ký tự. Tạo xong, app cấp một mã
+                hoá đơn. Mật khẩu tối thiểu 6 ký tự. Tạo xong, app cấp một mã
                 khôi phục để dùng khi quên mật khẩu.
               </Text>
             )}

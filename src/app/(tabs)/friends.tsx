@@ -21,8 +21,8 @@ import {
 } from '@/ui/components';
 
 /**
- * Tab Bạn bè: danh bạ riêng để lần sau tạo nhóm chỉ cần chạm chọn, không phải tìm lại số điện thoại.
- * Thêm bạn bằng đúng số điện thoại (không liệt kê người dùng), hoặc từ gợi ý là người đã từng chung nhóm.
+ * Tab Bạn bè: danh bạ riêng để lần sau thêm hoá đơn chỉ cần chạm chọn, không phải tìm lại số điện thoại.
+ * Thêm bạn bằng đúng số điện thoại (không liệt kê người dùng), hoặc từ gợi ý là người đã từng chung hoá đơn.
  * Một chiều: người được thêm không cần đồng ý và không thấy mình trong danh sách của họ.
  */
 export default function Friends() {
@@ -65,14 +65,14 @@ export default function Friends() {
   }
 
   function openFriend(u: UserRecord) {
-    choose(u.name, [`Tạo nhóm với ${u.name}`, 'Bỏ khỏi bạn bè'], (i) => {
+    choose(u.name, [`Thêm hoá đơn với ${u.name}`, 'Bỏ khỏi bạn bè'], (i) => {
       if (i === 0) {
-        router.push({ pathname: '/create-group', params: { with: u.id } });
+        router.push({ pathname: '/bill/edit', params: { with: u.id } });
         return;
       }
       confirm(
         `Bỏ ${u.name} khỏi bạn bè?`,
-        'Nhóm và các khoản nợ chung không đổi. Có thể thêm lại bằng số điện thoại.',
+        'Hoá đơn và các khoản nợ chung không đổi. Có thể thêm lại bằng số điện thoại.',
         'Bỏ bạn',
         () => void run(() => repo.removeFriend(me, u.id)),
       );
@@ -80,20 +80,20 @@ export default function Friends() {
   }
 
   const rows: RowData[] = friends.map((u) => {
-    const shared = s.sharedGroupCount(me, u.id);
+    const shared = s.sharedBillCount(me, u.id);
     return {
       key: u.id,
       avatarName: u.name,
       colorIndex: u.colorIndex,
       title: u.name,
-      subtitle: PhoneNumber.format(u.phone) + (shared > 0 ? ` · chung ${shared} nhóm` : ''),
+      subtitle: PhoneNumber.format(u.phone) + (shared > 0 ? ` · chung ${shared} hoá đơn` : ''),
       onPress: () => openFriend(u),
     };
   });
 
   return (
     <Screen>
-      <Muted>Lưu những người hay đi cùng. Lần sau tạo nhóm chỉ cần chạm chọn, không phải tìm lại số.</Muted>
+      <Muted>Lưu những người hay đi cùng. Lần sau thêm hoá đơn chỉ cần chạm chọn, không phải tìm lại số.</Muted>
 
       <Field
         label="Thêm bạn bằng số điện thoại"
@@ -126,13 +126,13 @@ export default function Friends() {
 
       {suggestions.length > 0 && (
         <>
-          <Label>Gợi ý từ các nhóm của bạn</Label>
-          {suggestions.map(({ user: u, sharedGroups }) => (
+          <Label>Gợi ý từ các hoá đơn của bạn</Label>
+          {suggestions.map(({ user: u, sharedBills }) => (
             <Card key={u.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
               <Avatar name={u.name} colorIndex={u.colorIndex} />
               <View style={{ flex: 1 }}>
                 <Text style={{ fontWeight: '600' }}>{u.name}</Text>
-                <Muted>{`Từng chung ${sharedGroups} nhóm`}</Muted>
+                <Muted>{`Từng chung ${sharedBills} hoá đơn`}</Muted>
               </View>
               <Button kind="outline" title="Thêm" onPress={() => add([u.id], u.name)} />
             </Card>
@@ -153,7 +153,7 @@ export default function Friends() {
         rows={rows}
         empty="Chưa có bạn nào. Thêm bằng số điện thoại ở trên, hoặc chạm “Thêm” ở phần gợi ý."
       />
-      <Button title="Tạo nhóm mới" onPress={() => router.push('/create-group')} style={{ marginTop: 8 }} />
+      <Button title="Thêm hoá đơn" onPress={() => router.push('/bill/edit')} style={{ marginTop: 8 }} />
     </Screen>
   );
 }

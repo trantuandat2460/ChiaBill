@@ -31,17 +31,17 @@ src/domain ── pure TypeScript, imported by both data and UI
 
 ```
 src/domain/
-  model/    types.ts (DebtStatus, Category, Debt, ShareLine, Transfer), Money, BillSpec, Bill, SplitResult,
+  model/    types.ts (DebtStatus, Category, Debt, ShareLine), Money, BillSpec, Bill, SplitResult,
             ReceiptScan (validates what the model read from a receipt photo)
   split/    SplitEngine (split, check, equal)
-  ledger/   Ledger, DebtSimplifier, PaymentStateMachine
+  ledger/   Ledger, PaymentStateMachine
   qr/       Tlv, Crc16, VietQrCodec, TransferContent, PaymentTarget, BankDirectory, QrError
-  user/     PhoneNumber, InviteCode, RecoveryCode
+  user/     PhoneNumber, RecoveryCode
 src/data/
   records.ts        Firestore document shapes
   docs.ts           DocumentSnapshot → record (defaults for missing fields)
   mappers.ts        record → domain Bill / PaymentTarget
-  AppSnapshot.ts    users, groups, bills, statuses, inbox + Ledger; the only thing UI reads
+  AppSnapshot.ts    users, bills, statuses, inbox, friends + Ledger; the only thing UI reads
   watchSnapshot.ts  composes the listeners
   LedgerRepository.ts / FirebaseLedgerRepository.ts
   AuthRepository.ts / FirebaseAuthRepository.ts
@@ -49,8 +49,8 @@ src/data/
   ReceiptReader.ts  ReceiptReader / GeminiReceiptReader: photo → ReceiptScan (nothing stored)
   recoveryCrypto.ts sealPassword / openPassword (AES-GCM, @noble) for forgot password
 src/state/          AppContext, notifications
-src/ui/             theme, components, RecoveryCodeModal, bill/billDraft (+ applyReceipt), bill/ReceiptScanCard
-src/app/            login, forgot-password, (tabs)/{index,debts,friends,profile}, create-group, group/[id], group/settle,
+src/ui/             theme, components, RecoveryCodeModal, bill/billDraft (people, guests, applyReceipt), bill/billStatus, bill/ReceiptScanCard
+src/app/            login, forgot-password, (tabs)/{index,debts,friends,profile},
                     bill/[id], bill/edit, debt/[key], qr-setup
 ```
 
@@ -59,11 +59,9 @@ src/app/            login, forgot-password, (tabs)/{index,debts,friends,profile}
 | Screen | FR |
 |--------|----|
 | `login`, `forgot-password` | FR1, FR21 |
-| `(tabs)/index` (groups, join by code) | FR2, FR3 |
-| `create-group`, `group/[id]` | FR2, FR4, FR8, FR14, FR22 |
+| `(tabs)/index` (bills, newest first; totals) | FR2, FR8 |
 | `(tabs)/friends` | FR22 |
-| `bill/edit`, `bill/[id]` | FR5, FR6, FR7, FR20 |
-| `group/settle` | FR9, FR10, FR11 |
+| `bill/edit` (people: friends / phone / guests), `bill/[id]` | FR2, FR4, FR5, FR6, FR7, FR20, FR22 |
 | `(tabs)/debts`, `debt/[key]` | FR11, FR12, FR16, FR18, FR19 |
 | `(tabs)/profile`, `qr-setup` | FR13, FR17, FR21 |
 
@@ -73,41 +71,37 @@ src/app/            login, forgot-password, (tabs)/{index,debts,friends,profile}
 |------------------|--------|-------|
 | `users/{uid}` | name, phone (normalised, null for guests), colorIndex, guest, bankBin, accountNo, accountName, qrUpdatedAt, createdAt, createdBy (guests) | Guests have id `guest-<autoId>`. `get` for signed-in users, **no `list`**. |
 | `phones/{phone}` | uid | Exact lookup + uniqueness. Created in the same batch as `users/{uid}`; rules check `getAfter(users/uid).phone == phone`. |
-| `groups/{id}` | name, inviteCode, createdBy, createdAt, **memberOrder[]**, **activeMemberIds[]** | `memberOrder` append-only, index = position (replaces the Room `members.position`). `activeMemberIds` replaces `members.active`. Readable only by active members. |
-| `inviteCodes/{code}` | groupId | Code → group without listing groups. |
-| `joinProofs/{uid}` | code, groupId, at | Write-only. A joiner is not yet a member, so the rules verify knowledge of the code with `getAfter(joinProofs/uid).code == group.inviteCode`. |
-| `bills/{id}` | groupId, title, payerId, subtotal, participants[], category, createdBy, createdAt (= spend date), updatedAt | `subtotal` is split equally among `participants`. Per-person shares are **not** stored. |
-| `debtStatuses/{billId:debtorId}` | billId, groupId, debtorId, status, updatedAt | Missing = `PENDING`. `groupId`/`debtorId` are new so rules and queries can use them. |
+| `bills/{id}` | title, payerId, subtotal, **participants[]** (ordered), **memberIds[]**, category, createdBy, createdAt (= spend date), updatedAt | No groups: a bill is the event. `subtotal` is split equally among `participants` in that order (leftover đồng to the first ones); edits keep the order and append new people. `memberIds` = {createdBy, payerId} ∪ participants, used by the query `array-contains uid` and by the rules. Per-person shares are **not** stored. |
+| `debtStatuses/{billId:debtorId}` | billId, debtorId, status, updatedAt | Missing = `PENDING`. Read per bill with `where('billId','==',id)`; the rules look up the bill's `memberIds`. |
 | `inbox/{id}` | recipientId, fromId, message, billId, debtKey, createdAt | Index `recipientId ASC, createdAt DESC` (`firestore.indexes.json`). |
 | `users/{uid}/friends/{friendUid}` | addedAt | Friends list (FR22), one-way. Only the owner reads/writes; the friend must be an existing non-guest account; exactly `addedAt`. `watchSnapshot` listens to it and loads each friend's `users` doc. |
 | `recovery/{phone}` | v, nonce, ct, createdAt | Forgot password (FR21). The password sealed with AES-256-GCM under HKDF-SHA256(recovery code, salt = phone); the 16-character code (80 random bits) stays with the user. Public `get` (needed before sign-in), no `list`; only the owner of `phones/{phone}` writes. |
 
-Mapping from v0.3.0 (Room): `UserEntity`→`users`, `GroupEntity`+`MemberEntity`→`groups`, `BillEntity`+`BillItemEntity`→`bills`, `DebtStatusEntity`→`debtStatuses`, `InboxEntity`→`inbox`. `participantsCsv`/`sharesCsv`/`consumersCsv` became real arrays and maps.
+Mapping from v0.3.0 (Room): `UserEntity`→`users`, `GroupEntity`+`MemberEntity`→ (removed: a bill carries its own people), `BillEntity`+`BillItemEntity`→`bills`, `DebtStatusEntity`→`debtStatuses`, `InboxEntity`→`inbox`. `participantsCsv`/`sharesCsv`/`consumersCsv` became real arrays and maps.
 
 ## 5. Security Rules (summary)
 
-- Only active members read a group, its bills and statuses.
-- Bills: created by an active member (`createdBy == uid`); updated by creator or payer, never moved to another group; deleted by creator, payer or group creator.
-- `debtStatuses`: the **payment state machine** is in the rules — only the debtor may write `MARKED_PAID` (from PENDING/DISPUTED); only the payer may write `CONFIRMED` (not from CONFIRMED) or `DISPUTED` (only from MARKED_PAID).
-- Groups: members may add one member; an outsider may add only themselves with a valid join proof; the creator may remove one member; anyone may leave (creator hands over ownership).
+- Only people in `memberIds` read a bill and its statuses.
+- Bills: created with `createdBy == uid`; exactly the allowed fields; `memberIds` must equal {createdBy, payerId} ∪ participants (no hidden members, nobody left out); updated or deleted only by creator or payer; `createdBy` never changes.
+- `debtStatuses`: the debtor must be a participant and not the payer; a CONFIRMED status is only deleted together with its bill (`!existsAfter(bill)`); the **payment state machine** is in the rules — only the debtor may write `MARKED_PAID` (from PENDING/DISPUTED); only the payer may write `CONFIRMED` (not from CONFIRMED) or `DISPUTED` (only from MARKED_PAID).
 - `inbox`: only the recipient reads or deletes; anyone may create with `fromId == uid`.
 - `users/{uid}/friends`: owner only; a friend must exist and not be a guest.
 - `recovery`: anyone may `get` one document (ciphertext only); only the owner of `phones/{phone}` may write it, with exactly the fields `v, nonce, ct, createdAt`.
-- Not enforceable in rules (needs `SplitEngine`): "don't leave/remove/delete while debts are open", and amounts in bills. Those stay in `FirebaseLedgerRepository`.
+- Not enforceable in rules (needs `SplitEngine`): "don't delete a half-paid bill", "don't drop a person already confirmed as paid", and amounts in bills. Those stay in `FirebaseLedgerRepository`.
 
 ## 6. Money and splitting (`src/domain`)
 
-Integer VND, one method: **equal split**. `SplitEngine.split(spec, memberOrder)`:
+Integer VND, one method: **equal split**. `SplitEngine.split(spec, spec.participants)`:
 
-1. take the participants in `memberOrder` order;
+1. take the participants in the bill's stored order;
 2. `equal(total, n)`: everyone gets `floor(total / n)`; the `total mod n` leftover đồng go one each to the first participants (so shares differ by at most 1đ and always add up to the total);
 3. the payer always gets a line (amount 0 if they did not take part).
 
-There is no VAT, service fee or rounding step (removed to keep the app simple; v0.3.0 had itemised/custom/percent splits too). Splits run over **`memberOrder`** so old bills never change when people leave or join. Bills saved by older builds with another mode are read as an equal split of their `subtotal`.
+There is no VAT, service fee or rounding step (removed to keep the app simple; v0.3.0 had itemised/custom/percent splits too). The order is stored on the bill and kept on edit (new people appended), so editing a bill never moves the leftover đồng. Bills saved by older builds with another mode are read as an equal split of their `subtotal`.
 
-## 7. Ledger and settlement
+## 7. Ledger
 
-`Ledger(groupMembers, bills, statuses)` derives debts (payer = creditor), balances and the greedy settlement plan. `PaymentStateMachine` is unchanged; its transitions are also encoded in the rules and applied inside a Firestore transaction so two taps cannot skip a state.
+`Ledger(bills, statuses)` derives debts (payer = creditor) and per-bill or overall totals (`owedTo`, `owedBy`, `openDebtCount`). There is no group-wide settlement plan any more: each debt is paid to that bill's payer. `PaymentStateMachine` is unchanged; its transitions are also encoded in the rules and applied inside a Firestore transaction so two taps cannot skip a state.
 
 ## 8. VietQR
 
@@ -125,4 +119,4 @@ The inbox collection is the source of truth. `useInboxNotifications` compares ea
 
 ## 11. Out of scope / known gaps
 
-Offline writes, push when closed, server-enforced money rules, deep-link invites, photo avatars. See README → *Known limits*.
+Offline writes, push when closed, server-enforced money rules, photo avatars. Status listeners are one per bill; a user with hundreds of bills would want a paged list. See README → *Known limits*.

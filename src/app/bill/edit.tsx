@@ -1,14 +1,18 @@
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, Text, View } from 'react-native';
-import { CATEGORIES, Money, SplitEngine, categoryLabel } from '@/domain';
+import { CATEGORIES, Money, PhoneNumber, SplitEngine, categoryLabel } from '@/domain';
+import type { UserRecord } from '@/data/records';
 import { useAction, useApp, useLedger } from '@/state/AppContext';
 import {
-  Button, Card, Chip, ChipRow, Field, Label, Loading, Muted, Screen, toast,
+  Avatar, Button, Card, Chip, ChipRow, Field, Label, Loading, Muted, Screen, toast,
 } from '@/ui/components';
 import { colors } from '@/ui/theme';
-import { type BillDraft, applyReceipt, createDraft, draftFrom, referencedIds, toSpec } from '@/ui/bill/billDraft';
+import {
+  type BillDraft, NEW_GUEST_PREFIX, addPerson, applyReceipt, createDraft, draftFrom, isNewGuest, removePerson,
+  resolveGuests, toSpec, toggleParticipant,
+} from '@/ui/bill/billDraft';
 import { ReceiptScanCard, receiptSummary } from '@/ui/bill/ReceiptScanCard';
 import { fullDate } from '@/util/format';
 
@@ -27,14 +31,12 @@ function MoneyField({ value, onChange, ...rest }: { value: number; onChange: (v:
 }
 
 /**
- * Tạo / sửa hoá đơn. Tổng tiền chia đều cho những người tham gia. Bảng xem trước tính lại bằng SplitEngine
- * sau mỗi thao tác, nên người trả thấy phần từng người trước khi lưu. Không cho lưu khi tổng bằng 0 hoặc chưa chọn ai.
- *
- * Hai danh sách thành viên: `members` là người hiện tại (hiện thành chip), `order` là mọi người từng ở nhóm
- * (thứ tự chia). Sửa hoá đơn cũ có người đã rời thì người đó vẫn hiện để phần của họ không mất.
+ * Thêm / sửa hoá đơn: đặt tên, nhập tổng tiền, thêm người (chạm chọn từ bạn bè, tìm đúng số điện thoại, hoặc
+ * khách chỉ cần tên), chọn ai trả và ai cùng chia. Bảng xem trước tính lại bằng SplitEngine sau mỗi thao tác.
+ * Người tìm mới bằng số điện thoại được lưu vào bạn bè (có thể bỏ chọn) để lần sau khỏi tìm lại.
  */
 export default function BillEdit() {
-  const { groupId, billId } = useLocalSearchParams<{ groupId?: string; billId?: string }>();
+  const { billId, with: withId } = useLocalSearchParams<{ billId?: string; with?: string }>();
   const app = useLedger();
   const { receipts } = useApp();
   const run = useAction();
@@ -42,6 +44,14 @@ export default function BillEdit() {
   const [pickDate, setPickDate] = useState(false);
   const [busy, setBusy] = useState(false);
   const [blocked, setBlocked] = useState<string | null>(null);
+  // Tên của người chưa có trong snapshot: người vừa tìm bằng số, khách chưa lưu.
+  const [names, setNames] = useState<Record<string, string>>({});
+  const [phone, setPhone] = useState('');
+  const [phoneError, setPhoneError] = useState<string | null>(null);
+  const [found, setFound] = useState<UserRecord | null>(null);
+  const [guestName, setGuestName] = useState('');
+  const [saveNew, setSaveNew] = useState(true);
+  const guestSeq = useRef(0);
   // Bản nháp mới nhất cho lúc đọc ảnh xong: người dùng có thể đã gõ thêm trong lúc chờ.
   const latest = useRef(draft);
   latest.current = draft;
@@ -58,10 +68,12 @@ export default function BillEdit() {
         return;
       }
       setDraft(draftFrom(bill));
-    } else if (groupId) {
-      setDraft(createDraft(groupId, me, s.membersOf(groupId)));
+    } else {
+      // Mở từ tab Bạn bè ("Thêm hoá đơn với …"): chọn sẵn người đó.
+      const u = withId ? s.user(withId) : undefined;
+      setDraft(createDraft(me, u && !u.guest && u.id !== me ? [u.id] : []));
     }
-  }, [app, draft, billId, groupId, blocked]);
+  }, [app, draft, billId, withId, blocked]);
 
   useEffect(() => {
     if (blocked) {
@@ -70,27 +82,21 @@ export default function BillEdit() {
     }
   }, [blocked]);
 
-  const ctx = useMemo(() => {
-    if (!app || !draft) return null;
-    const s = app.snapshot;
-    const g = s.group(draft.groupId);
-    if (!g) return null;
-    const order = s.allMembersOf(g.id);
-    const active = s.membersOf(g.id);
-    const referenced = referencedIds(draft);
-    return { g, order, members: order.filter((id) => active.includes(id) || referenced.includes(id)) };
-  }, [app, draft]);
-
-  if (!app || !draft || !ctx) return <Loading />;
+  if (!app || !draft) return <Loading />;
   const { snapshot: s, userId: me, repo } = app;
-  const { g, order, members } = ctx;
-  const set = (patch: Partial<BillDraft>) => setDraft({ ...draft, ...patch });
-  const name = (id: string) => s.name(id) + (id === me ? ' (bạn)' : '');
-  const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
+  const set = (next: BillDraft) => setDraft(next);
+  const patch = (p: Partial<BillDraft>) => setDraft({ ...draft, ...p });
+  const nameOf = (id: string) => names[id] ?? s.name(id);
+  const label = (id: string) =>
+    nameOf(id) + (id === me ? ' (bạn)' : isNewGuest(id) || s.user(id)?.guest ? ' (khách)' : '');
+  const inBill = (id: string) => draft.people.includes(id);
+
+  const friends = s.friends();
+  const newAccounts = draft.people.filter((id) => id !== me && !isNewGuest(id) && !s.user(id)?.guest && !s.isFriend(id));
 
   const spec = toSpec(draft);
-  const result = SplitEngine.split(spec, order);
-  const invalid = SplitEngine.check(spec, order);
+  const result = SplitEngine.split(spec, draft.participants);
+  const invalid = SplitEngine.check(spec, draft.participants);
   const canSave = invalid == null && result.isSavable();
 
   let previewCheck: { text: string; ok: boolean };
@@ -98,13 +104,63 @@ export default function BillEdit() {
   else if (result.total <= 0) previewCheck = { text: 'Nhập số tiền để xem phần từng người', ok: false };
   else previewCheck = { text: `✓ Tổng các phần ${Money.format(result.sumOfShares())} khớp tổng hoá đơn`, ok: true };
 
-  async function save() {
+  async function find() {
+    setPhoneError(null);
+    setFound(null);
+    try {
+      const u = await repo.findUserByPhone(phone);
+      if (!u) return setPhoneError('Chưa có tài khoản nào dùng số này. Có thể thêm người đó làm khách ở dưới.');
+      if (u.id === me) return setPhoneError('Đây là số của bạn.');
+      setFound(u);
+    } catch (e) {
+      setPhoneError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  function addFound() {
+    if (!found) return;
+    setNames({ ...names, [found.id]: found.name });
+    set(addPerson(draft as BillDraft, found.id));
+    setFound(null);
+    setPhone('');
+  }
+
+  function addGuest() {
+    const n = guestName.trim();
+    if (!n) return;
+    const id = NEW_GUEST_PREFIX + ++guestSeq.current;
+    setNames({ ...names, [id]: n });
+    set(addPerson(draft as BillDraft, id));
+    setGuestName('');
+  }
+
+  function toggleFriend(id: string) {
     const d = draft as BillDraft;
+    set(inBill(id) ? removePerson(d, id, me) : addPerson(d, id));
+  }
+
+  async function save() {
+    let d = draft as BillDraft;
     setBusy(true);
     let id: string | null = null;
     const ok = await run(async () => {
-      id = await repo.saveBill({ id: d.id, groupId: d.groupId, title: d.title, spec: toSpec(d), category: d.category, date: d.date }, me);
+      // Khách mới chỉ được tạo lúc lưu, để huỷ form không để lại khách mồ côi.
+      const created = new Map<string, string>();
+      for (const g of d.people.filter(isNewGuest)) created.set(g, await repo.createGuest(names[g] ?? 'Khách', me));
+      if (created.size > 0) {
+        d = resolveGuests(d, created);
+        setDraft(d); // lưu hỏng thì bấm lại không tạo khách lần hai
+        const renamed = { ...names };
+        for (const [tmp, real] of created) renamed[real] = names[tmp] ?? 'Khách';
+        setNames(renamed);
+      }
+      id = await repo.saveBill({ id: d.id, title: d.title, spec: toSpec(d), category: d.category, date: d.date }, me);
     });
+    if (ok && saveNew && newAccounts.length > 0) {
+      // Hoá đơn đã lưu xong; lưu bạn bè hỏng thì chỉ bỏ qua, không làm hỏng việc lưu hoá đơn.
+      const added = await repo.addFriends(me, newAccounts).catch(() => 0);
+      if (added > 0) toast(`Đã lưu ${added} người vào bạn bè.`);
+    }
     setBusy(false);
     if (!ok || !id) return;
     toast(d.id == null ? 'Đã lưu và báo cho những người cần trả.' : 'Đã cập nhật hoá đơn.');
@@ -114,7 +170,7 @@ export default function BillEdit() {
 
   return (
     <Screen>
-      <Stack.Screen options={{ title: draft.id == null ? 'Hoá đơn mới' : 'Sửa hoá đơn', headerBackTitle: g.name }} />
+      <Stack.Screen options={{ title: draft.id == null ? 'Thêm hoá đơn' : 'Sửa hoá đơn' }} />
       {draft.id == null && (
         <ReceiptScanCard
           reader={receipts}
@@ -126,12 +182,89 @@ export default function BillEdit() {
           }}
         />
       )}
-      <Field label="Tiêu đề" placeholder="vd Lẩu gà lá é" value={draft.title} onChangeText={(title) => set({ title })} />
+      <Field label="Tên hoá đơn (sự kiện)" placeholder="vd Lẩu gà lá é" value={draft.title} onChangeText={(title) => patch({ title })} />
+
+      <MoneyField label="Tổng tiền (VND)" placeholder="0" value={draft.subtotal} onChange={(subtotal) => patch({ subtotal })} />
+
+      <Label>{`Người trong hoá đơn (${draft.people.length})`}</Label>
+      <ChipRow>
+        {draft.people.map((id) =>
+          id === me ? (
+            <Chip key={id} text={label(id)} />
+          ) : (
+            <Chip key={id} text={label(id)} onClose={() => set(removePerson(draft, id, me))} />
+          ),
+        )}
+      </ChipRow>
+
+      <Label>Chọn từ bạn bè</Label>
+      {friends.length > 0 ? (
+        <ChipRow>
+          {friends.map((f) => (
+            <Chip key={f.id} text={f.name} selected={inBill(f.id)} onPress={() => toggleFriend(f.id)} />
+          ))}
+        </ChipRow>
+      ) : (
+        <Muted>Chưa có bạn bè. Người bạn tìm bằng số điện thoại dưới đây sẽ được lưu vào bạn bè cho lần sau.</Muted>
+      )}
+
+      <Label>Hoặc tìm số mới</Label>
+      <Field
+        placeholder="vd 0904 444 444"
+        value={phone}
+        onChangeText={setPhone}
+        keyboardType="phone-pad"
+        error={phoneError}
+        onSubmitEditing={find}
+        returnKeyType="search"
+        accessibilityLabel="Tìm bằng số điện thoại"
+      />
+      <Button kind="outline" title="Tìm" onPress={find} disabled={phone.trim() === ''} />
+      {found && (
+        <Card style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <Avatar name={found.name} colorIndex={found.colorIndex} />
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontWeight: '600' }}>{found.name}</Text>
+            <Muted>{PhoneNumber.masked(found.phone) + (s.isFriend(found.id) ? ' · đã là bạn' : '')}</Muted>
+          </View>
+          <Button title={inBill(found.id) ? 'Đã thêm' : 'Thêm'} disabled={inBill(found.id)} onPress={addFound} />
+        </Card>
+      )}
+      {newAccounts.length > 0 && (
+        <ChipRow>
+          <Chip
+            text={`${saveNew ? '✓ ' : ''}Lưu ${newAccounts.length} người mới vào bạn bè`}
+            selected={saveNew}
+            onPress={() => setSaveNew(!saveNew)}
+          />
+        </ChipRow>
+      )}
+
+      <Label>Người chưa có tài khoản (khách)</Label>
+      <Field placeholder="Tên khách" value={guestName} onChangeText={setGuestName} onSubmitEditing={addGuest} />
+      <Button kind="outline" title="Thêm khách" onPress={addGuest} disabled={guestName.trim() === ''} />
+
+      <Label>Ai trả</Label>
+      <ChipRow>
+        {draft.people.map((id) => (
+          <Chip key={id} text={label(id)} selected={draft.payerId === id} onPress={() => patch({ payerId: id })} />
+        ))}
+      </ChipRow>
+
+      <Label>Chia đều cho</Label>
+      <ChipRow>
+        {draft.people.map((id) => (
+          <Chip key={id} text={label(id)} selected={draft.participants.includes(id)} onPress={() => set(toggleParticipant(draft, id))} />
+        ))}
+      </ChipRow>
+      {!draft.participants.includes(draft.payerId) && (
+        <Muted>{`${nameOf(draft.payerId)} trả hộ, không chia phần.`}</Muted>
+      )}
 
       <Label>Danh mục</Label>
       <ChipRow>
         {CATEGORIES.map((c) => (
-          <Chip key={c} text={categoryLabel(c)} selected={draft.category === c} onPress={() => set({ category: c })} />
+          <Chip key={c} text={categoryLabel(c)} selected={draft.category === c} onPress={() => patch({ category: c })} />
         ))}
       </ChipRow>
 
@@ -146,40 +279,24 @@ export default function BillEdit() {
           maximumDate={new Date()}
           onChange={(e, picked) => {
             setPickDate(Platform.OS === 'ios');
-            if (e.type === 'set' && picked) set({ date: Math.min(picked.getTime(), Date.now()) });
+            if (e.type === 'set' && picked) patch({ date: Math.min(picked.getTime(), Date.now()) });
           }}
         />
       )}
-
-      <Label>Ai trả</Label>
-      <ChipRow>
-        {members.map((id) => (
-          <Chip key={id} text={name(id)} selected={draft.payerId === id} onPress={() => set({ payerId: id })} />
-        ))}
-      </ChipRow>
-
-      <MoneyField label="Tổng tiền (VND)" placeholder="0" value={draft.subtotal} onChange={(subtotal) => set({ subtotal })} />
-
-      <Label>Người tham gia (chia đều)</Label>
-      <ChipRow>
-        {members.map((id) => (
-          <Chip key={id} text={name(id)} selected={draft.participants.includes(id)} onPress={() => set({ participants: toggle(draft.participants, id) })} />
-        ))}
-      </ChipRow>
 
       <Card style={{ backgroundColor: colors.ink, gap: 6 }}>
         <Text style={{ color: colors.onDarkMuted, fontSize: 12 }}>Xem trước</Text>
         <Text style={{ color: '#fff', fontSize: 24, fontWeight: '800' }}>{Money.format(result.total)}</Text>
         {result.lines.map((l) => (
           <View key={l.memberId} style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-            <Text style={{ color: '#fff' }}>{name(l.memberId)}{l.memberId === draft.payerId ? ' · người trả' : ''}</Text>
+            <Text style={{ color: '#fff' }}>{label(l.memberId)}{l.memberId === draft.payerId ? ' · người trả' : ''}</Text>
             <Text style={{ color: '#fff' }}>{Money.format(l.amount)}</Text>
           </View>
         ))}
         <Text style={{ color: previewCheck.ok ? colors.brandOnDark : colors.oweOnDark }}>{previewCheck.text}</Text>
       </Card>
 
-      <Button title="Lưu hoá đơn" onPress={save} disabled={!canSave || busy} />
+      <Button title={busy ? 'Đang lưu…' : 'Lưu hoá đơn'} onPress={save} disabled={!canSave || busy} />
     </Screen>
   );
 }

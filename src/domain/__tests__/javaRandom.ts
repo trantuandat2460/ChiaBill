@@ -1,4 +1,7 @@
-import type { IntRandom } from '../user/InviteCode';
+/** Nguồn số nguyên ngẫu nhiên [0, bound). */
+export interface IntRandom {
+  nextInt(bound: number): number;
+}
 
 /**
  * java.util.Random (LCG 48 bit) để test dùng đúng dãy số với bộ test JUnit cũ:

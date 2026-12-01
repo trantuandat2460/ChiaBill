@@ -19,9 +19,10 @@ export default function BillDetail() {
   const { snapshot: s, userId: me, repo } = app;
   const bill = s.ledger().bill(billId)!;
   const be = s.billRecord(billId)!;
-  const g = s.group(bill.groupId);
   const r = s.ledger().splitOf(billId)!;
-  const calc = `Tổng ${Money.format(r.total)} · chia đều ${bill.spec.participants.length} người`;
+  const calc =
+    `Tổng ${Money.format(r.total)} · chia đều ${bill.spec.participants.length} người` +
+    (bill.spec.participants.includes(bill.payerId) ? '' : ` · ${s.name(bill.payerId)} trả hộ, không chia phần`);
 
   const rows: RowData[] = r.lines.map((l) => {
     const id = l.memberId;
@@ -29,7 +30,7 @@ export default function BillDetail() {
       key: id,
       avatarName: s.name(id),
       colorIndex: s.colorIndex(id),
-      title: s.name(id) + (id === me ? ' (bạn)' : ''),
+      title: s.name(id) + (id === me ? ' (bạn)' : s.user(id)?.guest ? ' (khách)' : ''),
       amount: Money.format(l.amount),
     };
     if (id === bill.payerId) return { ...row, pill: 'Người trả', pillColors: PILL_NEUTRAL };
@@ -47,7 +48,7 @@ export default function BillDetail() {
   return (
     <Screen>
       <Stack.Screen options={{ title: bill.title }} />
-      <Muted>{`${g?.name ?? ''} · ${day(bill.createdAt)} · ${categoryLabel(bill.category)}`}</Muted>
+      <Muted>{`${day(bill.createdAt)} · ${categoryLabel(bill.category)}` + (be.createdBy && be.createdBy !== bill.payerId ? ` · ${s.name(be.createdBy)} tạo` : '')}</Muted>
       <Card style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
         <Avatar name={s.name(bill.payerId)} colorIndex={s.colorIndex(bill.payerId)} />
         <View style={{ flex: 1 }}>
@@ -67,16 +68,16 @@ export default function BillDetail() {
 
       {owner ? (
         <View style={{ gap: 8, marginTop: 8 }}>
-          <Muted>Sửa số tiền sẽ đưa các khoản chưa xác nhận về “Chưa trả” và báo lại cho người nợ.</Muted>
+          <Muted>Sửa số tiền hay thêm, bớt người sẽ đưa các khoản chưa xác nhận về “Chưa trả” và báo lại cho người nợ.</Muted>
           <Button
             title="Sửa hoá đơn"
-            onPress={() => router.push({ pathname: '/bill/edit', params: { groupId: bill.groupId, billId } })}
+            onPress={() => router.push({ pathname: '/bill/edit', params: { billId } })}
           />
           <Button
             kind="danger"
             title="Xoá hoá đơn"
             onPress={() =>
-              confirm('Xoá hoá đơn?', 'Mọi khoản nợ của hoá đơn này sẽ biến mất.', 'Xoá', async () => {
+              confirm('Xoá hoá đơn?', 'Hoá đơn và mọi khoản nợ của nó sẽ biến mất với tất cả mọi người.', 'Xoá', async () => {
                 const ok = await run(() => repo.deleteBill(billId, me));
                 if (ok && router.canGoBack()) router.back();
               })
@@ -84,7 +85,7 @@ export default function BillDetail() {
           />
         </View>
       ) : (
-        <Muted>{`Chỉ ${s.name(be.payerId)} (người trả) sửa được hoá đơn này.`}</Muted>
+        <Muted>{`Chỉ ${s.name(be.payerId)} (người trả)` + (be.createdBy && be.createdBy !== be.payerId ? ` hoặc ${s.name(be.createdBy)} (người tạo)` : '') + ' sửa được hoá đơn này.'}</Muted>
       )}
     </Screen>
   );

@@ -60,9 +60,6 @@ function Gate() {
         </Stack.Protected>
         <Stack.Protected guard={!!userId}>
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-          <Stack.Screen name="create-group" options={{ title: "Nhóm mới" }} />
-          <Stack.Screen name="group/[id]" options={{ title: "Nhóm" }} />
-          <Stack.Screen name="group/settle" options={{ title: "Tất toán" }} />
           <Stack.Screen name="bill/[id]" options={{ title: "Hoá đơn" }} />
           <Stack.Screen name="bill/edit" options={{ title: "Hoá đơn" }} />
           <Stack.Screen name="debt/[key]" options={{ title: "Khoản nợ" }} />

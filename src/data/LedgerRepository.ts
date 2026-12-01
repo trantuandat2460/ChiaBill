@@ -11,10 +11,12 @@ export class LedgerError extends Error {
   }
 }
 
-/** Hoá đơn người dùng muốn lưu. id = null nghĩa là tạo mới. */
+/**
+ * Hoá đơn người dùng muốn lưu. id = null nghĩa là tạo mới.
+ * Người trong hoá đơn là người trả + spec.participants (theo thứ tự này khi chia phần lẻ), cộng người tạo.
+ */
 export interface BillInput {
   id: string | null;
-  groupId: string;
   title: string;
   spec: BillSpec;
   category: Category;
@@ -49,31 +51,13 @@ export interface LedgerRepository {
    */
   findUserByPhone(rawPhone: string): Promise<UserRecord | null>;
 
-  /** Thêm một tài khoản vào nhóm. Chỉ thành viên nhóm được thêm người; người được thêm nhận thông báo. */
-  addMember(groupId: string, userId: string, actorId: string): Promise<void>;
-
-  /** Vào nhóm bằng mã mời (FR3). Trả id nhóm. */
-  joinByInviteCode(rawCode: string, userId: string): Promise<string>;
-
-  /** Người tạo nhóm xoá một thành viên (FR4). Không xoá được khi người đó còn khoản chưa xong trong nhóm. */
-  removeMember(groupId: string, userId: string, actorId: string): Promise<void>;
-
-  /** Rời nhóm (FR14). Không rời được khi còn nợ hoặc còn được nợ trong nhóm. */
-  leaveGroup(groupId: string, userId: string): Promise<void>;
-
-  /**
-   * Xoá nhóm cùng toàn bộ hoá đơn và khoản nợ. Chỉ người tạo nhóm được xoá, và chỉ khi mọi
-   * khoản trong nhóm đã xác nhận xong. Các thành viên còn lại nhận thông báo.
-   */
-  deleteGroup(groupId: string, actorId: string): Promise<void>;
-
   /**
    * Thêm vào danh sách bạn bè của userId (bỏ qua người đã là bạn, chính mình, khách, tài khoản không còn).
    * Trả số người thực sự được thêm.
    */
   addFriends(userId: string, friendIds: readonly string[]): Promise<number>;
 
-  /** Bỏ một người khỏi danh sách bạn bè. Không ảnh hưởng nhóm hay khoản nợ chung. */
+  /** Bỏ một người khỏi danh sách bạn bè. Không ảnh hưởng hoá đơn hay khoản nợ chung. */
   removeFriend(userId: string, friendId: string): Promise<void>;
 
   /** Đổi tên hiển thị (FR13). */
@@ -83,17 +67,19 @@ export interface LedgerRepository {
 
   clearPaymentTarget(userId: string): Promise<void>;
 
-  /** Trả id nhóm mới. Người tạo luôn đứng đầu danh sách thành viên. */
-  createGroup(
-    name: string,
-    creatorId: string,
-    memberIds: readonly string[],
-    guestNames: readonly string[],
-  ): Promise<string>;
+  /**
+   * Tạo một người khách (không có tài khoản) để đưa vào hoá đơn. Chỉ người tạo khách được đặt tên lại về sau.
+   * Trả id của khách.
+   */
+  createGuest(name: string, actorId: string): Promise<string>;
 
-  /** Lưu hoá đơn (mới hoặc sửa). Chỉ người tạo hoặc người trả được sửa. Trả id. */
+  /**
+   * Lưu hoá đơn (mới hoặc sửa). Chỉ người tạo hoặc người trả được sửa. Người trong hoá đơn nhận thông báo.
+   * Không bỏ được người có khoản đã xác nhận đã trả. Trả id.
+   */
   saveBill(input: BillInput, actorId: string): Promise<string>;
 
+  /** Xoá hoá đơn. Chỉ người tạo hoặc người trả, và chỉ khi chưa ai được xác nhận trả hoặc mọi khoản đã xong. */
   deleteBill(billId: string, actorId: string): Promise<void>;
 
   /** Áp dụng một bước của máy trạng thái thanh toán; kiểm quyền theo vai trò của actor. */

@@ -43,7 +43,6 @@ export default function DebtDetail() {
   const { snapshot: s, userId: me, repo } = app;
   const d = debt;
   const bill = s.ledger().bill(d.billId)!;
-  const g = s.group(d.groupId);
   const debtor = s.name(d.debtorId);
   const creditor = s.name(d.creditorId);
   const debtorUser = s.user(d.debtorId);
@@ -99,7 +98,7 @@ export default function DebtDetail() {
 
   return (
     <Screen>
-      <Stack.Screen options={{ title: 'Khoản nợ', headerBackTitle: g?.name }} />
+      <Stack.Screen options={{ title: 'Khoản nợ', headerBackTitle: bill.title }} />
       <Card style={{ alignItems: 'center', gap: 6 }}>
         <Muted>{`${role === 'DEBTOR' ? 'Bạn' : debtor}  →  ${role === 'CREDITOR' ? 'Bạn' : creditor}`}</Muted>
         <Text style={{ fontSize: 30, fontWeight: '800' }}>{Money.format(d.amount)}</Text>

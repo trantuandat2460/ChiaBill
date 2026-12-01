@@ -4,6 +4,7 @@ import { useLedger } from '@/state/AppContext';
 import type { AppSnapshot } from '@/data/AppSnapshot';
 import { Label, Loading, type RowData, Rows, Screen } from '@/ui/components';
 import { colors, statusColors, statusLabel } from '@/ui/theme';
+import { day } from '@/util/format';
 
 export default function Debts() {
   const app = useLedger();
@@ -38,13 +39,12 @@ function rows(s: AppSnapshot, debts: Debt[], iOwe: boolean): RowData[] {
     const other = iOwe ? d.creditorId : d.debtorId;
     const u = s.user(other);
     const bill = s.ledger().bill(d.billId);
-    const g = s.group(d.groupId);
     return {
       key: d.key,
       avatarName: s.name(other),
       colorIndex: s.colorIndex(other),
       title: iOwe ? `Trả ${s.name(other)}` : `${s.name(other)}${u?.guest ? ' (khách)' : ''} nợ bạn`,
-      subtitle: `${bill?.title ?? ''} · ${g?.name ?? ''}`,
+      subtitle: bill ? `${bill.title} · ${day(bill.createdAt)}` : '',
       amount: Money.format(d.amount),
       amountColor: isOpen(d.status) ? (iOwe ? colors.owe : colors.brand) : colors.muted,
       pill: statusLabel(d.status),

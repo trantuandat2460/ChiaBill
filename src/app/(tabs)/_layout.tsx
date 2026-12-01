@@ -20,7 +20,7 @@ export default function TabsLayout() {
         tabBarActiveTintColor: colors.brand,
       }}
     >
-      <Tabs.Screen name="index" options={{ title: 'Nhóm', tabBarIcon: icon('👥') }} />
+      <Tabs.Screen name="index" options={{ title: 'Hoá đơn', tabBarIcon: icon('🧾') }} />
       <Tabs.Screen
         name="debts"
         options={{ title: 'Khoản nợ', tabBarIcon: icon('💸'), tabBarBadge: open > 0 ? open : undefined }}

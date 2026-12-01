@@ -27,7 +27,7 @@ src/app (screens)  →  src/state (AppContext)  →  src/data (repositories)  �
                                     └────────────  src/domain (pure TS)  ←──┘
 ```
 
-- `src/domain` — **pure TypeScript. No `react-native`, `firebase` or `expo` imports.** All business rules: split engine (equal split), ledger, debt simplifier, payment state machine, VietQR codec, phone/invite code.
+- `src/domain` — **pure TypeScript. No `react-native`, `firebase` or `expo` imports.** All business rules: split engine (equal split), ledger, payment state machine, VietQR codec, phone number, recovery code.
 - `src/data` — the only place that touches Firebase. `LedgerRepository` is the single door for the UI; `FirebaseLedgerRepository` implements it. Business errors are `LedgerError` with a Vietnamese user-facing message.
 - `src/app` / `src/ui` — screens and components. **No money maths and no permission checks in components.**
 
@@ -36,7 +36,7 @@ src/app (screens)  →  src/state (AppContext)  →  src/data (repositories)  �
 ### 1. Money (the Golden Rule)
 
 - Money is an **integer number of VND** (`number`, always `Number.isSafeInteger`). Never fractions, never `toFixed`.
-- There is **one split method: equal**. `SplitEngine.equal(total, n)` gives everyone `floor(total / n)` and hands the `total mod n` leftover đồng, one each, to the first participants in `memberOrder`. No VAT, no service fee, no rounding step.
+- There is **one split method: equal**. `SplitEngine.equal(total, n)` gives everyone `floor(total / n)` and hands the `total mod n` leftover đồng, one each, to the first participants in the bill's stored `participants` order. No VAT, no service fee, no rounding step.
 - Per-person shares are **recomputed** from the bill by `SplitEngine`; they are **never stored**.
 
 ### 2. Logic placement
@@ -44,14 +44,16 @@ src/app (screens)  →  src/state (AppContext)  →  src/data (repositories)  �
 - Business logic ∈ `src/domain` or the repository. Permissions (can this user delete this bill?) are checked in the repository **and** mirrored in `firestore.rules`. The UI may hide buttons but must not be the only guard.
 - Anything that changes the calculation of a split must have a test in `src/domain/__tests__`.
 
-### 3. Group membership order
+### 3. No groups: a bill carries its own people
 
-- `groups/{id}.memberOrder` = **everyone who was ever in the group**, append-only (array index = position). `activeMemberIds` = current members. Splitting always uses `memberOrder` (`AppSnapshot.allMembersOf`); UI and permissions use `activeMemberIds` (`membersOf`). Mixing them changes how old bills divide. Re-adding a returning member uses `arrayUnion`, which keeps the old position.
+- There is no `groups` collection. A bill is the event. `bills/{id}.participants` is **ordered** and decides who gets the leftover đồng; `saveBill` keeps the old order on edit and appends new people (never re-sort it in the UI).
+- `bills/{id}.memberIds` = {createdBy, payerId} ∪ participants. Queries use `array-contains uid`; rules check it equals that set exactly. Always write it through `saveBill`.
+- Guests (no account) are `users/guest-<id>` created by `createGuest` only when the bill is saved.
 
 ### 4. Firestore gotchas (learned the hard way — tests cover them)
 
-- Rules cannot prove access for a query unless the query constrains the field the rule reads: queries on `bills`/`debtStatuses` **must** filter by `groupId`.
-- Child listeners for a group must only start once the group document is confirmed by the server (`!metadata.hasPendingWrites`), and the group listener needs `includeMetadataChanges: true`. See `watchSnapshot.ts`.
+- Rules cannot prove access for a query unless the query constrains the field the rule reads: `bills` **must** be queried with `where('memberIds','array-contains',uid)`, `debtStatuses` with `where('billId','==',id)`.
+- A bill's status listener must only start once the bill document is confirmed by the server (`!metadata.hasPendingWrites`), and the bills listener needs `includeMetadataChanges: true`. See `watchSnapshot.ts`.
 - Reading a document that does not exist must not error in rules (`resource == null ||`), otherwise "not found" turns into `permission-denied`.
 - No `undefined` in documents; use `null`.
 - No `sequelize.sync()`-style shortcuts exist anymore: schema is implicit, so changing a document shape means updating `records.ts`, `docs.ts`, `firestore.rules` and the integration tests together.
@@ -87,6 +89,5 @@ Done: domain port with identical tests · Firestore data model + rules · reposi
 To do:
 - [ ] Run on a physical device; scan a generated QR with a real banking app and record evidence
 - [ ] Usability sessions (time to add an expense — NFR3, SUS — NFR4)
-- [ ] Cloud Functions: FCM push, and server-side enforcement of the money rules (leave/delete with open debts)
+- [ ] Cloud Functions: FCM push, and server-side enforcement of the money rules (half-paid bill deletion, dropping a confirmed debtor)
 - [ ] Offline support (persistent cache / outbox) — React Native has no IndexedDB, so this needs a custom cache
-- [ ] Deep link for invite codes (`chiabill://join/CODE`; the `scheme` is already set)
