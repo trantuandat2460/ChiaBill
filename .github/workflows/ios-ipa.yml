@@ -19,7 +19,8 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # Máy Intel: máy macOS ARM của GitHub hay hết chỗ (lần chạy đầu bị huỷ vì "capacity constraints").
+    runs-on: macos-26-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
