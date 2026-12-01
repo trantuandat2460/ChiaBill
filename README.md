@@ -120,6 +120,10 @@ npm run release:usb        # build and run the release variant directly on the U
 
 Everyone should use the same app version: builds older than the “no groups” change write group-based bills that the current rules reject.
 
+## iOS install file (no TestFlight)
+
+Every push to `main` also builds an **unsigned** `.ipa` on a GitHub macOS runner (`.github/workflows/ios-ipa.yml`) and publishes it as the release `ios-latest`. An iPhone will not install an unsigned file directly: download it on a computer and install it with Sideloadly or AltStore, which sign it with your Apple ID (a paid developer account keeps it working for a year, a free Apple ID for 7 days). On the phone, trust the developer in *Settings › General › VPN & Device Management*, and turn on *Developer Mode* on iOS 16+.
+
 ## iOS build (TestFlight)
 
 iOS builds run on Expo's macOS servers (EAS Build) and are uploaded to TestFlight (EAS Submit). Needs an Apple Developer Program membership (Account Holder or Admin) and an expo.dev account. Works from Windows.

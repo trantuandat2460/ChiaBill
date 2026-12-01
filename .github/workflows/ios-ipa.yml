@@ -1,0 +1,85 @@
+# Build file cài iOS (.ipa CHƯA KÝ) trên máy macOS của GitHub, đăng lên Release "ios-latest".
+# iPhone không cài thẳng file chưa ký: tải về máy tính rồi cài bằng Sideloadly / AltStore,
+# công cụ đó ký bằng Apple ID của bạn (tài khoản Apple Developer: app chạy 1 năm; Apple ID thường: 7 ngày).
+# Chạy khi đẩy code lên main (trừ tài liệu) hoặc bấm "Run workflow".
+name: iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-ipa
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Ghi .env (debug token App Check, nếu có)
+        env:
+          APPCHECK: ${{ secrets.EXPO_PUBLIC_APPCHECK_DEBUG_TOKEN }}
+        run: |
+          if [ -n "$APPCHECK" ]; then
+            echo "EXPO_PUBLIC_APPCHECK_DEBUG_TOKEN=$APPCHECK" > .env
+          else
+            echo "::warning::Chưa có secret EXPO_PUBLIC_APPCHECK_DEBUG_TOKEN: bản iOS không đọc được ảnh hoá đơn."
+          fi
+
+      - name: Prebuild iOS (tạo project Xcode, cài CocoaPods)
+        run: npx expo prebuild --platform ios
+
+      - name: Build bản Release (không ký)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -workspace ios/ChiaBill.xcworkspace \
+            -scheme ChiaBill \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/ChiaBill.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            archive | tail -n 80
+
+      - name: Đóng gói .ipa
+        run: |
+          mkdir -p build/Payload
+          cp -R build/ChiaBill.xcarchive/Products/Applications/ChiaBill.app build/Payload/
+          (cd build && zip -qry chiabill-ios-unsigned.ipa Payload)
+          ls -lh build/chiabill-ios-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chiabill-ios-unsigned
+          path: build/chiabill-ios-unsigned.ipa
+
+      - name: Đăng lên Release "ios-latest"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete ios-latest --yes --cleanup-tag || true
+          gh release create ios-latest build/chiabill-ios-unsigned.ipa \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "ChiaBill iOS (bản mới nhất, chưa ký)" \
+            --notes "Build tự động từ commit ${GITHUB_SHA::7}. File .ipa chưa ký: iPhone không cài thẳng được. Tải về máy tính, cài bằng Sideloadly (Windows/macOS) với Apple ID của bạn: cắm iPhone, kéo file vào Sideloadly, nhập Apple ID, bấm Start. Trên iPhone: Cài đặt › Cài đặt chung › VPN & Quản lý thiết bị › tin cậy Apple ID đó; iOS 16+ bật Chế độ nhà phát triển. Tài khoản Apple Developer: app chạy 1 năm; Apple ID thường: 7 ngày."
