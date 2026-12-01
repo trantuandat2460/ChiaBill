@@ -120,6 +120,25 @@ npm run release:usb        # build and run the release variant directly on the U
 
 Everyone should use the same app version: builds older than the “no groups” change write group-based bills that the current rules reject.
 
+## iOS build (TestFlight)
+
+iOS builds run on Expo's macOS servers (EAS Build) and are uploaded to TestFlight (EAS Submit). Needs an Apple Developer Program membership (Account Holder or Admin) and an expo.dev account. Works from Windows.
+
+One time, on your own machine (Apple asks for your password and 2FA code, so this cannot run in CI the first time):
+
+```bash
+npx eas-cli login
+npx eas-cli init                       # links the project; commit the projectId it writes into app.json
+npx eas-cli env:create --environment production --name EXPO_PUBLIC_APPCHECK_DEBUG_TOKEN --value <token> --visibility sensitive
+npx eas-cli build --platform ios --profile production --auto-submit
+```
+
+During that first build let EAS generate the distribution certificate and provisioning profile; during submit let it create the app in App Store Connect and choose *Set up your project to use an API Key for EAS Submit*. The bundle ID is `vn.nhom03.chiabill` (change `ios.bundleIdentifier` if it is already taken). Export compliance is pre-answered (`ITSAppUsesNonExemptEncryption = false`: the only cryptography is the password sealing for account recovery).
+
+After Apple finishes processing (10–30 min), add internal testers in App Store Connect › TestFlight; they install with the TestFlight app.
+
+Later builds: add the repo secret `EXPO_TOKEN` (expo.dev › Access tokens) and put the App Store Connect app ID in `eas.json` › `submit.production.ios.ascAppId`, then run *Actions › iOS TestFlight › Run workflow* (or the last command above).
+
 ## Tests
 
 ```bash

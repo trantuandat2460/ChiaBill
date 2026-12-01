@@ -11,6 +11,7 @@ import {
 } from "@/state/notifications";
 import { Loading, SyncBanner } from "@/ui/components";
 import { RecoveryCodeModal } from "@/ui/RecoveryCodeModal";
+import { ToastHost } from "@/ui/ToastHost";
 import { colors } from "@/ui/theme";
 
 // Mất mạng là chuyện thường trên điện thoại: SDK tự thử lại và SyncBanner đã báo cho người dùng,
@@ -71,6 +72,7 @@ function Gate() {
         code={userId ? recoveryCode : null}
         onClose={() => showRecoveryCode(null)}
       />
+      <ToastHost />
     </View>
   );
 }

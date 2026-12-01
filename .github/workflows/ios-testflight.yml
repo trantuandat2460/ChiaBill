@@ -1,0 +1,38 @@
+# Build iOS trên máy chủ Expo (EAS Build) rồi tự đưa lên TestFlight (EAS Submit).
+# Chạy tay: tab Actions › iOS TestFlight › Run workflow. Không chạy theo mỗi lần push vì gói EAS
+# miễn phí giới hạn số build iOS mỗi tháng.
+#
+# Cần làm MỘT LẦN trên máy mình trước (xem README › Bản iOS): eas login, chạy build iOS đầu tiên
+# có tương tác để EAS tạo chứng chỉ, provisioning profile, app trên App Store Connect và khoá API
+# cho Submit. Sau đó thêm secret EXPO_TOKEN (expo.dev › Access tokens) vào repo.
+name: iOS TestFlight
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Kiểm tra
+        run: |
+          npm run typecheck
+          npm test -- --ci
+
+      - uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Build iOS trên EAS và gửi lên TestFlight
+        run: eas build --platform ios --profile production --non-interactive --auto-submit --no-wait

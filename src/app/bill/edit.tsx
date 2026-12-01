@@ -272,16 +272,33 @@ export default function BillEdit() {
       <Pressable onPress={() => setPickDate(true)}>
         <Card><Text>Ngày {fullDate(draft.date)}</Text></Card>
       </Pressable>
-      {pickDate && (
+      {pickDate && Platform.OS !== 'ios' && (
         <DateTimePicker
           value={new Date(draft.date)}
           mode="date"
           maximumDate={new Date()}
           onChange={(e, picked) => {
-            setPickDate(Platform.OS === 'ios');
+            setPickDate(false);
             if (e.type === 'set' && picked) patch({ date: Math.min(picked.getTime(), Date.now()) });
           }}
         />
+      )}
+      {pickDate && Platform.OS === 'ios' && (
+        // iOS: lịch hiện ngay trong form (kiểu inline), chọn xong bấm "Xong" để gập lại.
+        <Card style={{ gap: 4 }}>
+          <DateTimePicker
+            value={new Date(draft.date)}
+            mode="date"
+            display="inline"
+            locale="vi-VN"
+            accentColor={colors.brand}
+            maximumDate={new Date()}
+            onChange={(_e, picked) => {
+              if (picked) patch({ date: Math.min(picked.getTime(), Date.now()) });
+            }}
+          />
+          <Button kind="text" title="Xong" onPress={() => setPickDate(false)} style={{ alignSelf: 'flex-end' }} />
+        </Card>
       )}
 
       <Card style={{ backgroundColor: colors.ink, gap: 6 }}>

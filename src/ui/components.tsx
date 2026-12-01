@@ -15,10 +15,12 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { type PillColors, avatarColor, colors } from './theme';
+import { showToast } from './ToastHost';
 
+/** Báo ngắn, không chặn màn: ToastAndroid trên Android, ToastHost (layout gốc) trên iOS. */
 export function toast(message: string): void {
   if (Platform.OS === 'android') ToastAndroid.show(message, ToastAndroid.LONG);
-  else Alert.alert('', message);
+  else showToast(message);
 }
 
 export function confirm(title: string, message: string, action: string, onYes: () => void): void {
@@ -38,7 +40,13 @@ export function choose(title: string, labels: readonly string[], onPick: (i: num
 
 export function Screen({ children, scroll = true, padded = true }: { children: ReactNode; scroll?: boolean; padded?: boolean }) {
   const body = scroll ? (
-    <ScrollView contentContainerStyle={[padded && styles.pad, { paddingBottom: 40 }]} keyboardShouldPersistTaps="handled">
+    <ScrollView
+      contentContainerStyle={[padded && styles.pad, { paddingBottom: 40 }]}
+      keyboardShouldPersistTaps="handled"
+      // iOS: bàn phím không che ô đang nhập; kéo danh sách xuống để ẩn bàn phím.
+      automaticallyAdjustKeyboardInsets
+      keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+    >
       {children}
     </ScrollView>
   ) : (

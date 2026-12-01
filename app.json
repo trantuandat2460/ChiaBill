@@ -15,7 +15,9 @@
         "NSPhotoLibraryUsageDescription": "ChiaBill đọc ảnh QR hoặc ảnh hoá đơn bạn chọn và lưu ảnh QR thanh toán vào thư viện.",
         "NSPhotoLibraryAddUsageDescription": "ChiaBill lưu ảnh QR thanh toán vào thư viện."
       },
-      "buildNumber": "5"
+      "config": {
+        "usesNonExemptEncryption": false
+      }
     },
     "android": {
       "package": "vn.nhom03.chiabill",
