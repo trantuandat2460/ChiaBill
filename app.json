@@ -3,7 +3,7 @@
     "name": "ChiaBill",
     "slug": "chiabill",
     "scheme": "chiabill",
-    "version": "0.4.0",
+    "version": "0.5.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -14,7 +14,8 @@
         "NSCameraUsageDescription": "ChiaBill dùng camera để quét mã QR nhận tiền và chụp hoá đơn để tự điền số tiền.",
         "NSPhotoLibraryUsageDescription": "ChiaBill đọc ảnh QR hoặc ảnh hoá đơn bạn chọn và lưu ảnh QR thanh toán vào thư viện.",
         "NSPhotoLibraryAddUsageDescription": "ChiaBill lưu ảnh QR thanh toán vào thư viện."
-      }
+      },
+      "buildNumber": "5"
     },
     "android": {
       "package": "vn.nhom03.chiabill",
@@ -24,7 +25,8 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "versionCode": 5
     },
     "plugins": [
       "expo-router",
