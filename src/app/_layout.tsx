@@ -67,7 +67,7 @@ function Gate() {
           <Stack.Screen name="bill/[id]" options={{ title: "Hoá đơn" }} />
           <Stack.Screen name="bill/edit" options={{ title: "Hoá đơn" }} />
           <Stack.Screen name="debt/[key]" options={{ title: "Khoản nợ" }} />
-          <Stack.Screen name="person/[id]" options={{ title: "Gộp khoản nợ" }} />
+          <Stack.Screen name="person/[id]" options={{ title: "Tất toán" }} />
           <Stack.Screen name="qr-setup" options={{ title: "QR nhận tiền" }} />
         </Stack.Protected>
       </Stack>

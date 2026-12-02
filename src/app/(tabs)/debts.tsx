@@ -9,7 +9,7 @@ import { colors, pairStateColors, pairStateLabel } from '@/ui/theme';
 /**
  * Tab Khoản nợ: mỗi người một dòng, gộp mọi hoá đơn và bù trừ hai chiều.
  * Vd Bình nợ bạn 100.000đ (Lẩu) và bạn nợ Bình 150.000đ (Xe, Cà phê) → "Trả Bình 50.000đ".
- * Chạm một người để xem từng khoản, quét một QR cho số ròng và xác nhận một lần.
+ * Chạm một người để xem bảng tất toán, quét một QR cho số ròng; người nhận xác nhận một lần là xong.
  */
 export default function Debts() {
   const app = useLedger();
@@ -27,7 +27,7 @@ export default function Debts() {
       {merged > 0 && (
         <Card style={{ backgroundColor: colors.okBg }}>
           <Text style={{ color: colors.okFg }}>
-            {`Đã bù trừ nợ hai chiều với ${merged} người: mỗi người chỉ cần chuyển một lần, đúng số chênh lệch.`}
+            {`Đã bù trừ nợ hai chiều với ${merged} người: mỗi người chỉ cần chuyển một lần, đúng số chênh lệch, kèm bảng giải thích.`}
           </Text>
         </Card>
       )}
@@ -50,7 +50,7 @@ function row(s: AppSnapshot, me: string, p: PairBalance): RowData {
   const other = s.name(p.otherId) + (s.user(p.otherId)?.guest ? ' (khách)' : '');
   const n = p.iOwe.length + p.theyOwe.length;
   const both = p.iOwe.length > 0 && p.theyOwe.length > 0;
-  const st = PairSettlement.pairState(p);
+  const st = PairSettlement.pairState(p, me, s.pendingSettlement(me, p.otherId));
   return {
     key: p.otherId,
     avatarName: s.name(p.otherId),

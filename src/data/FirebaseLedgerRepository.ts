@@ -1,6 +1,7 @@
 import {
   type DocumentReference,
   type Firestore,
+  type Transaction,
   collection,
   disableNetwork,
   doc,
@@ -18,6 +19,9 @@ import {
   Ledger,
   type PairAction,
   PairSettlement,
+  type PairStep,
+  type Plan,
+  type Settlement,
   type DebtStatus,
   Money,
   PaymentStateMachine,
@@ -29,16 +33,14 @@ import {
   splitDebtKey,
 } from '@/domain';
 import type { AppSnapshot } from './AppSnapshot';
-import { billFrom, statusFrom, userFrom } from './docs';
+import { billFrom, settlementFrom, statusFrom, userFrom } from './docs';
 import { type BillInput, LedgerError, type LedgerRepository, type Unsubscribe } from './LedgerRepository';
-import { colorIndexFor, toBill } from './mappers';
+import { colorIndexFor, toBill, toSettlement } from './mappers';
 import type { BillRecord, DebtStatusRecord, UserRecord } from './records';
 import { watchSnapshot } from './watchSnapshot';
 
 /** Giới hạn một lần ghi (batch Firestore tối đa 500 thao tác; giữ nhỏ cho nhanh). */
 const MAX_FRIENDS_PER_CALL = 100;
-/** Số hoá đơn tối đa trong một transaction gộp: rules tra cứu tối đa 20 tài liệu mỗi transaction. */
-const PAIR_BILLS_PER_TX = 15;
 /** Số người tối đa trong một hoá đơn (khớp firestore.rules). */
 export const MAX_BILL_PEOPLE = 50;
 
@@ -355,6 +357,9 @@ export class FirebaseLedgerRepository implements LedgerRepository {
     const line = SplitEngine.split(toBill(be).spec, be.participants).lineOf(debtorId);
     if (line == null || debtorId === be.payerId || line.amount <= 0) fail('Khoản nợ không còn.');
 
+    if ((await this.pendingSettlementsNow(actorId)).some((x) => x.lines.some((l) => l.key === debtKey))) {
+      fail('Khoản này nằm trong một lần tất toán gộp đang chờ xác nhận. Mở màn Tất toán với người đó để xử lý.');
+    }
     const role = PaymentStateMachine.roleOf(actorId, debtorId, be.payerId);
     const amount = Money.format(line.amount);
     const debtorName = await this.nameOf(debtorId);
@@ -386,71 +391,144 @@ export class FirebaseLedgerRepository implements LedgerRepository {
     });
   }
 
-  async applyPairAction(otherId: string, action: PairAction, actorId: string): Promise<number> {
-    if (otherId === actorId) return fail('Không gộp nợ với chính mình.');
-    const other = (await this.userNow(otherId)) ?? fail('Tài khoản không còn.');
-
-    // Dựng sổ nợ chỉ từ các hoá đơn có cả hai người, với trạng thái mới nhất trên server.
-    const q = await getDocs(query(collection(this.db, 'bills'), where('memberIds', 'array-contains', actorId)));
-    const bills = q.docs.map(billFrom).filter((b) => b.memberIds.includes(otherId));
+  /** Sổ nợ dựng từ các hoá đơn có cả hai người, với trạng thái mới nhất trên server. */
+  private async pairLedgerNow(a: string, b: string): Promise<{ ledger: Ledger; bills: Map<string, BillRecord> }> {
+    const q = await getDocs(query(collection(this.db, 'bills'), where('memberIds', 'array-contains', a)));
+    const bills = new Map(q.docs.map(billFrom).filter((x) => x.memberIds.includes(b)).map((x) => [x.id, x]));
     const statuses = new Map<string, DebtStatus>();
-    for (const b of bills) {
-      for (const s of await this.statusesOfBillNow(b.id)) {
-        const st = parseDebtStatus(s.status);
-        if (st) statuses.set(s.key, st);
+    for (const id of bills.keys()) {
+      for (const st of await this.statusesOfBillNow(id)) {
+        const parsed = parseDebtStatus(st.status);
+        if (parsed) statuses.set(st.key, parsed);
       }
     }
-    const domainBills = bills.flatMap((b) => {
+    const domainBills = [...bills.values()].flatMap((x) => {
       try {
-        return [toBill(b)];
+        return [toBill(x)];
       } catch {
         return [];
       }
     });
-    const pair = new Ledger(domainBills, statuses).pair(actorId, otherId);
-    const steps = PairSettlement.planPairAction(pair, action, { offset: !other.guest });
-    if (steps.length === 0) return fail('Không còn khoản nào cần làm với người này.');
+    return { ledger: new Ledger(domainBills, statuses), bills };
+  }
 
+  /** Các lần tất toán đang chờ có actor (truy vấn phải có array-contains để rules cho đọc). */
+  private async pendingSettlementsNow(actorId: string): Promise<Settlement[]> {
+    const q = await getDocs(query(collection(this.db, 'settlements'), where('memberIds', 'array-contains', actorId)));
+    return q.docs
+      .map((d) => toSettlement(settlementFrom(d)))
+      .filter((x): x is Settlement => x != null && x.status === 'MARKED_PAID');
+  }
+
+  async applyPairAction(otherId: string, action: PairAction, actorId: string): Promise<number> {
+    if (otherId === actorId) return fail('Không tất toán với chính mình.');
+    const other = (await this.userNow(otherId)) ?? fail('Tài khoản không còn.');
+    const { ledger, bills } = await this.pairLedgerNow(actorId, otherId);
+    const pair = ledger.pair(actorId, otherId);
+    const pending = PairSettlement.pendingBetween(await this.pendingSettlementsNow(actorId), actorId, otherId);
     const me = await this.nameOf(actorId);
-    const sum = (xs: typeof steps) => xs.reduce((s, x) => s + x.debt.amount, 0);
-    const confirmed = steps.filter((x) => x.to === 'CONFIRMED');
-    const offset = steps.filter((x) => x.action === 'MARK_PAID' && action === 'SETTLE');
-    let message: string;
-    if (action === 'PAY') {
-      message =
-        `${me} báo đã chuyển ${Money.format(-pair.net)} cho bạn, gộp ${steps.length} khoản` +
-        (pair.theyOweTotal > 0 ? `, đã trừ ${Money.format(pair.theyOweTotal)} bạn nợ ${me}` : '') +
-        '. Mở để xác nhận.';
-    } else if (action === 'SETTLE') {
-      message =
-        offset.length > 0
-          ? `${me} xác nhận đã nhận ${Money.format(Math.max(0, sum(confirmed) - sum(offset)))} và bù trừ ${Money.format(sum(offset))} ${me} nợ bạn. Mở để xác nhận bù trừ.`
-          : `${me} đã xác nhận nhận ${Money.format(sum(confirmed))} (${confirmed.length} khoản). Xong các khoản giữa hai bạn.`;
-    } else {
-      message = `${me} báo chưa nhận được ${Money.format(sum(steps))} bạn báo đã chuyển. Kiểm tra lại giao dịch.`;
-    }
-    const [inbox] = await this.inboxDocs(actorId, [{ to: otherId, message }]);
+    const name = (id: string) => (id === actorId ? me : id === otherId ? other.name : '?');
+    const unwrap = (plan: Plan): PairStep[] => ('error' in plan ? fail(plan.error) : plan.steps);
 
-    // Chia theo cụm hoá đơn; mỗi cụm một transaction: đọc lại trạng thái, đúng như lúc lập kế hoạch mới ghi.
-    const billIds = [...new Set(steps.map((x) => x.debt.billId))];
-    for (let i = 0; i < billIds.length; i += PAIR_BILLS_PER_TX) {
-      const chunk = new Set(billIds.slice(i, i + PAIR_BILLS_PER_TX));
-      const part = steps.filter((x) => chunk.has(x.debt.billId));
-      const last = i + PAIR_BILLS_PER_TX >= billIds.length;
+    if (action === 'PAY') {
+      if (other.guest) fail('Khách không có tài khoản nên không xác nhận được tất toán gộp. Trả từng khoản trong hoá đơn.');
+      if (pending) {
+        fail(pending.fromId === actorId
+          ? 'Bạn đã báo chuyển rồi, đang chờ người kia xác nhận.'
+          : `${other.name} vừa báo đã chuyển cho bạn. Xác nhận lần đó trước.`);
+      }
+      const plan = PairSettlement.planPay(pair, actorId);
+      const steps = unwrap(plan);
+      const lines = PairSettlement.linesOf(pair, (id) => ({ title: bills.get(id)?.title || 'Hoá đơn', date: bills.get(id)?.createdAt ?? 0 }));
+      const ex = PairSettlement.explain({ fromId: actorId, toId: otherId, lines }, name);
+      const message =
+        ex.amount > 0
+          ? `${me} báo đã chuyển ${Money.format(ex.amount)} để tất toán ${ex.billCount} hoá đơn: ${ex.summary}. Mở để xác nhận.`
+          : `${me} đề nghị bù trừ hết ${ex.billCount} hoá đơn (hai bên nợ nhau bằng nhau): ${ex.summary}. Mở để xác nhận.`;
+      const [inbox] = await this.inboxDocs(actorId, [{ to: otherId, message: message.slice(0, 1000) }]);
+      const sref = doc(collection(this.db, 'settlements'));
+      const expected = new Map([...pair.iOwe, ...pair.theyOwe].map((d) => [d.key, d.status]));
       await runTransaction(this.db, async (tx) => {
-        const refs = part.map((x) => this.ref('debtStatuses', x.debt.key));
-        const cur = await Promise.all(refs.map((r) => tx.get(r)));
-        part.forEach((x, k) => {
-          const now = parseDebtStatus(cur[k].exists() ? String(cur[k].data()?.status) : undefined) ?? 'PENDING';
-          if (now !== x.from) fail('Có khoản vừa được người kia cập nhật. Mở lại màn này rồi thử lại.');
+        await this.expectStatuses(tx, expected);
+        const at = this.now();
+        tx.set(sref, {
+          fromId: actorId,
+          toId: otherId,
+          memberIds: [actorId, otherId],
+          amount: ex.amount,
+          debtKeys: lines.map((l) => l.key),
+          lines: lines.map((l) => ({ ...l })),
+          status: 'MARKED_PAID',
+          createdAt: at,
+          updatedAt: at,
         });
-        part.forEach((x, k) => {
-          tx.set(refs[k], { billId: x.debt.billId, debtorId: x.debt.debtorId, status: x.to, updatedAt: this.now() });
-        });
-        if (last && inbox) tx.set(inbox.ref, inbox.data);
+        for (const x of steps) this.setStatus(tx, x, sref.id);
+        if (inbox) tx.set(inbox.ref, inbox.data);
       });
+      return steps.length;
     }
+
+    if (action === 'COLLECT') {
+      if (pending) fail('Đang có lần tất toán chờ xác nhận giữa hai bạn.');
+      const steps = unwrap(PairSettlement.planCollect(pair));
+      const total = steps.reduce((t, x) => t + (ledger.debt(x.key)?.amount ?? 0), 0);
+      const [inbox] = await this.inboxDocs(actorId, [
+        { to: otherId, message: `${me} đã xác nhận nhận đủ ${Money.format(total)} (${steps.length} khoản). Xong các khoản giữa hai bạn.` },
+      ]);
+      await runTransaction(this.db, async (tx) => {
+        await this.expectStatuses(tx, new Map(steps.map((x) => [x.key, x.from])));
+        for (const x of steps) this.setStatus(tx, x, null);
+        if (inbox) tx.set(inbox.ref, inbox.data);
+      });
+      return steps.length;
+    }
+
+    // CONFIRM / DISPUTE: người nhận xử lý lần tất toán đang chờ.
+    if (!pending || pending.toId !== actorId) return fail('Không có lần tất toán nào chờ bạn xác nhận.');
+    const current = (key: string) => ledger.debt(key);
+    const steps = unwrap(
+      action === 'CONFIRM'
+        ? PairSettlement.planConfirm(pending, actorId, current)
+        : PairSettlement.planDispute(pending, actorId, current),
+    );
+    const ex = PairSettlement.explain(pending, name);
+    const message =
+      action === 'CONFIRM'
+        ? ex.amount > 0
+          ? `${me} đã xác nhận nhận ${Money.format(ex.amount)}. Xong cả ${ex.billCount} hoá đơn giữa hai bạn.`
+          : `${me} đã đồng ý bù trừ. Xong cả ${ex.billCount} hoá đơn giữa hai bạn.`
+        : `${me} báo chưa nhận được ${Money.format(ex.amount)} bạn báo đã chuyển để tất toán. Kiểm tra lại giao dịch rồi tất toán lại.`;
+    const [inbox] = await this.inboxDocs(actorId, [{ to: otherId, message }]);
+    const sref = this.ref('settlements', pending.id);
+    await runTransaction(this.db, async (tx) => {
+      const cur = await tx.get(sref);
+      if (!cur.exists() || cur.data()?.status !== 'MARKED_PAID') fail('Lần tất toán này vừa được xử lý. Mở lại màn này.');
+      await this.expectStatuses(tx, new Map(steps.map((x) => [x.key, x.from])));
+      tx.update(sref, { status: action === 'CONFIRM' ? 'CONFIRMED' : 'DISPUTED', updatedAt: this.now() });
+      for (const x of steps) this.setStatus(tx, x, pending.id);
+      if (inbox) tx.set(inbox.ref, inbox.data);
+    });
     return steps.length;
+  }
+
+  /** Đọc lại trạng thái trong transaction; khác lúc lập kế hoạch thì dừng (người kia vừa thao tác). */
+  private async expectStatuses(tx: Transaction, expected: Map<string, DebtStatus>): Promise<void> {
+    const keys = [...expected.keys()];
+    const cur = await Promise.all(keys.map((k) => tx.get(this.ref('debtStatuses', k))));
+    keys.forEach((k, i) => {
+      const now = parseDebtStatus(cur[i].exists() ? String(cur[i].data()?.status) : undefined) ?? 'PENDING';
+      if (now !== expected.get(k)) fail('Có khoản vừa được người kia cập nhật. Mở lại màn này rồi thử lại.');
+    });
+  }
+
+  private setStatus(tx: Transaction, x: PairStep, settlementId: string | null): void {
+    tx.set(this.ref('debtStatuses', x.key), {
+      billId: x.billId,
+      debtorId: x.debtorId,
+      status: x.to,
+      updatedAt: this.now(),
+      ...(settlementId ? { settlementId } : {}),
+    });
   }
 
   async sendReminder(

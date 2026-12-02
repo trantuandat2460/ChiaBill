@@ -41,8 +41,8 @@ Status legend: **Done** = implemented in v0.4.0 · **Partial** = implemented wit
 | ID | Requirement | Status | Where |
 |----|-------------|--------|-------|
 | FR9 | The system shall automatically calculate each member's balance. | **Done.** | `Ledger` |
-| FR10 | The system shall display a summary screen showing net balances per member. | **Done (per person).** *Khoản nợ* shows one row per person with the net amount across all shared bills (debts both ways are offset); `person/[id]` breaks it down. No group-wide screen (no groups). | `src/app/(tabs)/debts.tsx`, `src/app/person/[id].tsx`, `PairSettlement` |
-| FR11 | The system shall allow a user to record a "settle up" payment, marking a debt as paid. | **Done.** Per debt: debtor marks paid → payer confirms or disputes (state machine). Per person: one transfer for the net amount settles every bill between two people (pay → confirm + offset → confirm offset). | `PaymentStateMachine`, `applyPairAction` |
+| FR10 | The system shall display a summary screen showing net balances per member. | **Done (per person).** *Khoản nợ* shows one row per person with the net amount across all shared bills (debts both ways are offset); `person/[id]` shows the settlement table (bills each way, subtraction, result). No group-wide screen (no groups). | `src/app/(tabs)/debts.tsx`, `src/app/person/[id].tsx`, `PairSettlement` |
+| FR11 | The system shall allow a user to record a "settle up" payment, marking a debt as paid. | **Done.** Per debt: debtor marks paid → payer confirms or disputes (state machine). Per person: the net payer transfers the net amount once with the settlement table attached; the receiver confirms once and every debt both ways is closed (`settlements/{id}`). | `PaymentStateMachine`, `PairSettlement`, `applyPairAction` |
 | FR12 | The system shall update all affected balances immediately after any expense or settlement change. | **Done.** Firestore realtime listeners → one immutable `AppSnapshot` (`watchSnapshot.ts`). Editing an amount resets unconfirmed debts to "not paid" and notifies the debtor. | `AppSnapshot` |
 
 #### 2.4 Other

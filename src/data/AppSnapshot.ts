@@ -1,6 +1,6 @@
-import { Bill, type DebtStatus, Ledger, PaymentTarget, parseDebtStatus } from '@/domain';
-import { toBill, toTarget } from './mappers';
-import type { BillRecord, DebtStatusRecord, FriendRecord, InboxRecord, UserRecord } from './records';
+import { Bill, type DebtStatus, Ledger, PairSettlement, PaymentTarget, type Settlement, type SettlementLine, parseDebtStatus } from '@/domain';
+import { toBill, toSettlement, toTarget } from './mappers';
+import type { BillRecord, DebtStatusRecord, FriendRecord, InboxRecord, SettlementRecord, UserRecord } from './records';
 
 /** Ảnh chụp bất biến của toàn bộ dữ liệu tại một thời điểm, kèm sổ nợ đã tính. UI chỉ đọc từ đây. */
 export class AppSnapshot {
@@ -11,6 +11,8 @@ export class AppSnapshot {
   private readonly inboxList: readonly InboxRecord[];
   private readonly friendList: readonly FriendRecord[];
   private readonly ledgerValue: Ledger;
+  /** Các lần tất toán gộp có mình, mới nhất trước. */
+  private readonly settlementList: readonly Settlement[];
 
   constructor(
     users: readonly UserRecord[],
@@ -18,6 +20,7 @@ export class AppSnapshot {
     statuses: readonly DebtStatusRecord[],
     inbox: readonly InboxRecord[],
     friends: readonly FriendRecord[] = [],
+    settlements: readonly SettlementRecord[] = [],
   ) {
     for (const u of users) this.userMap.set(u.id, u);
     const domainBills: Bill[] = [];
@@ -38,6 +41,39 @@ export class AppSnapshot {
     this.inboxList = [...inbox].sort((a, b) => b.createdAt - a.createdAt);
     this.friendList = [...friends];
     this.ledgerValue = new Ledger(domainBills, st);
+    this.settlementList = settlements
+      .map(toSettlement)
+      .filter((x): x is Settlement => x != null)
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  settlements(): readonly Settlement[] {
+    return this.settlementList;
+  }
+
+  /** Lần tất toán đang chờ xác nhận giữa hai người, nếu có. */
+  pendingSettlement(a: string, b: string): Settlement | null {
+    return PairSettlement.pendingBetween(this.settlementList, a, b);
+  }
+
+  /** Lần tất toán đang chờ có chứa khoản này (khi đó không trả / xác nhận riêng khoản đó). */
+  pendingSettlementOfDebt(debtKey: string): Settlement | null {
+    return this.settlementList.find((s) => s.status === 'MARKED_PAID' && s.lines.some((l) => l.key === debtKey)) ?? null;
+  }
+
+  /** Các lần tất toán đã xong hoặc bị báo chưa nhận giữa hai người, mới nhất trước. */
+  settlementHistory(a: string, b: string): Settlement[] {
+    return this.settlementList.filter(
+      (s) => s.status !== 'MARKED_PAID' && ((s.fromId === a && s.toId === b) || (s.fromId === b && s.toId === a)),
+    );
+  }
+
+  /** Dòng tất toán dự kiến giữa me và other từ các khoản đang mở (tên, ngày hoá đơn để giải thích). */
+  settlementLines(me: string, other: string): SettlementLine[] {
+    return PairSettlement.linesOf(this.ledgerValue.pair(me, other), (id) => {
+      const b = this.billRecords.get(id);
+      return { title: b?.title || 'Hoá đơn', date: b?.createdAt ?? 0 };
+    });
   }
 
   ledger(): Ledger {

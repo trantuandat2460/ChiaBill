@@ -1,5 +1,5 @@
-import { Bill, BillSpec, PaymentTarget, parseCategory } from '@/domain';
-import { type BillRecord, type UserRecord, hasPaymentProfile } from './records';
+import { Bill, BillSpec, PaymentTarget, type Settlement, parseCategory, parseSettlementStatus } from '@/domain';
+import { type BillRecord, type SettlementRecord, type UserRecord, hasPaymentProfile } from './records';
 
 /** Dữ liệu đọc từ DB vẫn được kiểm trước khi thành model miền. Ném lỗi nếu bản ghi hỏng. */
 export function toBill(r: BillRecord): Bill {
@@ -24,4 +24,11 @@ export function colorIndexFor(id: string): number {
   let h = 0;
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
   return Math.abs(h) % PALETTE_SIZE;
+}
+
+/** Bản ghi tất toán → miền. Trạng thái lạ → null (bỏ qua). */
+export function toSettlement(r: SettlementRecord): Settlement | null {
+  const status = parseSettlementStatus(r.status);
+  if (!status || !r.fromId || !r.toId) return null;
+  return { id: r.id, fromId: r.fromId, toId: r.toId, amount: r.amount, lines: r.lines, status, createdAt: r.createdAt, updatedAt: r.updatedAt };
 }

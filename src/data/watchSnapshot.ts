@@ -10,8 +10,8 @@ import {
   where,
 } from 'firebase/firestore';
 import { AppSnapshot } from './AppSnapshot';
-import { billFrom, friendFrom, inboxFrom, statusFrom, userFrom } from './docs';
-import type { BillRecord, DebtStatusRecord, FriendRecord, InboxRecord, UserRecord } from './records';
+import { billFrom, friendFrom, inboxFrom, settlementFrom, statusFrom, userFrom } from './docs';
+import type { BillRecord, DebtStatusRecord, FriendRecord, InboxRecord, SettlementRecord, UserRecord } from './records';
 
 const INBOX_LIMIT = 200;
 const MAX_RETRY = 5;
@@ -26,7 +26,7 @@ interface StatusWatch {
  *   - hoá đơn có mình trong memberIds (người tạo, người trả hoặc người tham gia)
  *   - trạng thái khoản nợ của từng hoá đơn đó
  *   - tài khoản của mình, của mọi người trong các hoá đơn đó và của bạn bè (từng tài liệu: users không cho liệt kê)
- *   - hộp thư và danh sách bạn bè của mình
+ *   - hộp thư, danh sách bạn bè và các lần tất toán gộp của mình
  * Chỉ phát snapshot khi mọi nguồn đã trả kết quả đầu tiên, để sổ nợ không bao giờ tính trên dữ liệu thiếu.
  */
 export function watchSnapshot(
@@ -45,6 +45,7 @@ export function watchSnapshot(
   const statusWatches = new Map<string, StatusWatch>();
   let inbox: InboxRecord[] | undefined;
   let friends: FriendRecord[] | undefined;
+  let settlements: SettlementRecord[] | undefined;
 
   const report = (e: unknown) => {
     if (!closed && onError) onError(e instanceof Error ? e : new Error(String(e)));
@@ -55,11 +56,12 @@ export function watchSnapshot(
     const ids = new Set<string>([uid]);
     for (const b of bills ?? []) for (const id of b.memberIds) ids.add(id);
     for (const f of friends ?? []) ids.add(f.id);
+    for (const s of settlements ?? []) for (const id of s.memberIds) ids.add(id);
     return ids;
   };
 
   const ready = (): boolean => {
-    if (!bills || !inbox || !friends) return false;
+    if (!bills || !inbox || !friends || !settlements) return false;
     for (const b of bills) {
       // Hoá đơn vừa tạo, chưa lên server thì chưa có khoản nào được trả: chưa cần chờ trạng thái.
       const w = statusWatches.get(b.id);
@@ -76,7 +78,7 @@ export function watchSnapshot(
     for (const b of bills as BillRecord[]) statuses.push(...(statusWatches.get(b.id)?.statuses ?? []));
     const known = [...users.values()].filter((u): u is UserRecord => u != null);
     try {
-      emit(new AppSnapshot(known, bills as BillRecord[], statuses, inbox as InboxRecord[], friends));
+      emit(new AppSnapshot(known, bills as BillRecord[], statuses, inbox as InboxRecord[], friends, settlements));
     } catch (e) {
       report(e);
     }
@@ -207,6 +209,21 @@ export function watchSnapshot(
     },
   );
 
+  // Tất toán gộp: truy vấn phải có array-contains uid để rules chứng minh được quyền đọc.
+  const unsubSettlements = onSnapshot(
+    query(collection(db, 'settlements'), where('memberIds', 'array-contains', uid)),
+    (s) => {
+      settlements = s.docs.map(settlementFrom);
+      syncUsers();
+      schedule();
+    },
+    (e) => {
+      settlements = [];
+      if (!isDenied(e)) report(e);
+      schedule();
+    },
+  );
+
   syncUsers(); // tài khoản của chính mình, trước cả khi biết hoá đơn
 
   return () => {
@@ -214,6 +231,7 @@ export function watchSnapshot(
     unsubBills();
     unsubInbox();
     unsubFriends();
+    unsubSettlements();
     userUnsubs.forEach((u) => u());
     statusWatches.forEach((w) => w.unsub());
     userUnsubs.clear();

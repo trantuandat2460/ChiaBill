@@ -72,7 +72,8 @@ src/app/            login, forgot-password, (tabs)/{index,debts,friends,profile}
 | `users/{uid}` | name, phone (normalised, null for guests), colorIndex, guest, bankBin, accountNo, accountName, qrUpdatedAt, createdAt, createdBy (guests) | Guests have id `guest-<autoId>`. `get` for signed-in users, **no `list`**. |
 | `phones/{phone}` | uid | Exact lookup + uniqueness. Created in the same batch as `users/{uid}`; rules check `getAfter(users/uid).phone == phone`. |
 | `bills/{id}` | title, payerId, subtotal, **participants[]** (ordered), **memberIds[]**, category, createdBy, createdAt (= spend date), updatedAt | No groups: a bill is the event. `subtotal` is split equally among `participants` in that order (leftover đồng to the first ones); edits keep the order and append new people. `memberIds` = {createdBy, payerId} ∪ participants, used by the query `array-contains uid` and by the rules. Per-person shares are **not** stored. |
-| `debtStatuses/{billId:debtorId}` | billId, debtorId, status, updatedAt | Missing = `PENDING`. Read per bill with `where('billId','==',id)`; the rules look up the bill's `memberIds`. |
+| `debtStatuses/{billId:debtorId}` | billId, debtorId, status, updatedAt, settlementId? | Missing = `PENDING`. Read per bill with `where('billId','==',id)`; the rules look up the bill's `memberIds`. |
+| `settlements/{id}` | fromId, toId, memberIds [from, to], amount, debtKeys[], lines[] {key, billId, title, date, debtorId, creditorId, amount}, status (MARKED_PAID/CONFIRMED/DISPUTED), createdAt, updatedAt | Per-person settlement (§7.1). Only the two people read it (query `memberIds array-contains uid`); fromId creates, toId confirms or disputes; never deleted. |
 | `inbox/{id}` | recipientId, fromId, message, billId, debtKey, createdAt | Index `recipientId ASC, createdAt DESC` (`firestore.indexes.json`). |
 | `users/{uid}/friends/{friendUid}` | addedAt | Friends list (FR22), one-way. Only the owner reads/writes; the friend must be an existing non-guest account; exactly `addedAt`. `watchSnapshot` listens to it and loads each friend's `users` doc. |
 | `recovery/{phone}` | v, nonce, ct, createdAt | Forgot password (FR21). The password sealed with AES-256-GCM under HKDF-SHA256(recovery code, salt = phone); the 16-character code (80 random bits) stays with the user. Public `get` (needed before sign-in), no `list`; only the owner of `phones/{phone}` writes. |
@@ -103,17 +104,17 @@ There is no VAT, service fee or rounding step (removed to keep the app simple; v
 
 `Ledger(bills, statuses)` derives debts (payer = creditor) and per-bill or overall totals (`owedTo`, `owedBy`, `openDebtCount`). There is no group-wide settlement plan any more: each debt is paid to that bill's payer. `PaymentStateMachine` is unchanged; its transitions are also encoded in the rules and applied inside a Firestore transaction so two taps cannot skip a state.
 
-### 7.1 Per-person netting (`PairSettlement`)
+### 7.1 Per-person settlement (`PairSettlement`)
 
-`Ledger.pairs(me)` groups every open debt by the other person across all bills: `iOwe`, `theyOwe`, `net = theyOwe − iOwe`. The *Khoản nợ* tab shows one row per person with the net amount; `person/[id]` shows one VietQR for `|net|` (content `CB GOP <n> KHOAN <name>`).
+`Ledger.pairs(me)` groups every open debt by the other person across all bills: `iOwe`, `theyOwe`, `net = theyOwe − iOwe`. The *Khoản nợ* tab shows one row per person with the net amount; `person/[id]` shows the settlement table (the bills each way, the subtraction, the result), one VietQR for `|net|` with a memo naming the bills when it fits in 25 characters (`CB XE CA PHE TRU LAU`, else `CB TT 3 HD <NAME>`), and a button to send the table as text (Zalo, Messenger…).
 
-Settling a pair never confirms a debt on someone else's behalf; every debt still moves through `PaymentStateMachine`, so the rules are unchanged. `LedgerRepository.applyPairAction(otherId, action, actorId)`:
+One transfer, one confirmation. Example: A owes B 150k (Xe) + 45k (Cà phê), B owes A 100k (Lẩu):
 
-1. `PAY` (net payer, `net ≤ 0`): marks all my `PENDING`/`DISPUTED` debts to them `MARKED_PAID`.
-2. `SETTLE` (receiver, `net ≥ 0`): confirms their debts to me and marks my own debts to them `MARKED_PAID` as the offset (no offset for a guest, who cannot confirm).
-3. The first payer `SETTLE`s again to confirm the offset. `DISPUTE` sends their `MARKED_PAID` debts to `DISPUTED`.
+1. `PAY` (A, the net payer): creates `settlements/{id}` {fromId A, toId B, amount 95k, lines = the three debts with bill title/date, debtKeys}, marks A's debts `MARKED_PAID`, and sends B one inbox message with the explanation.
+2. `CONFIRM` (B): in one transaction the settlement becomes `CONFIRMED` and **all** its debts become `CONFIRMED` — A's debts by B as creditor, B's own debt (the offset) by B as debtor. The rules allow that last write only when the same batch moves a pending settlement created by that debt's creditor (A) to `CONFIRMED` and lists the key (`offsetBy` in `firestore.rules`): A agreed to the offset by creating it, B by confirming receipt.
+3. `DISPUTE` (B): settlement `DISPUTED`, A's debts `DISPUTED`; B's debt is untouched, so the net stays right and A can pay again.
 
-Example: A owes B 150k + 45k, B owes A 100k → A transfers 95k and taps *Tôi đã chuyển*; B taps *Đã nhận* (confirms 195k, offsets 100k); A taps *Xác nhận, xong*. Writes are chunked at 15 bills per transaction (rules allow 20 `get`s per request); each chunk re-reads the statuses and aborts if the other person changed one meanwhile. One inbox message per action.
+`COLLECT` covers one-way pairs (e.g. a guest paid cash). While a settlement is pending its debts cannot be paid or confirmed one by one, and a second settlement between the same two people is refused. Confirmation fails if a line changed since (bill edited, paid separately). At most 15 bills per settlement (rules allow 20 document reads per request).
 
 ## 8. VietQR
 

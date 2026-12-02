@@ -10,10 +10,17 @@ export { Ledger } from './ledger/Ledger';
 export { PaymentStateMachine, type Action, type Role } from './ledger/PaymentStateMachine';
 export {
   PairSettlement,
+  MAX_SETTLEMENT_BILLS,
+  parseSettlementStatus,
+  type Explanation,
   type PairAction,
   type PairBalance,
   type PairState,
   type PairStep,
+  type Plan,
+  type Settlement,
+  type SettlementLine,
+  type SettlementStatus,
 } from './ledger/PairSettlement';
 export { Crc16 } from './qr/Crc16';
 export { PaymentTarget } from './qr/PaymentTarget';

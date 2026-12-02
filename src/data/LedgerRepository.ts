@@ -86,9 +86,10 @@ export interface LedgerRepository {
   applyDebtAction(debtKey: string, action: Action, actorId: string): Promise<void>;
 
   /**
-   * Thao tác gộp cho mọi khoản còn mở giữa actor và otherId qua mọi hoá đơn (xem PairSettlement):
-   * PAY = mình chuyển số ròng; SETTLE = mình đã nhận số ròng, bù trừ phần mình nợ; DISPUTE = chưa nhận được.
-   * Mỗi khoản vẫn đi đúng máy trạng thái; người kia nhận một thông báo gộp. Trả số khoản đã đổi.
+   * Tất toán gộp mọi khoản còn mở giữa actor và otherId qua mọi hoá đơn (xem PairSettlement):
+   * PAY = mình chuyển số ròng (lập một lần tất toán kèm giải thích); CONFIRM = người nhận đã nhận, mọi khoản
+   * hai chiều xong; DISPUTE = người nhận chưa nhận được; COLLECT = mình không nợ lại gì, xác nhận người kia đã trả.
+   * Người kia nhận một thông báo. Trả số khoản đã đổi trạng thái.
    */
   applyPairAction(otherId: string, action: PairAction, actorId: string): Promise<number>;
 

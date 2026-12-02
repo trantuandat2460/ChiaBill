@@ -1,3 +1,5 @@
+import type { SettlementLine } from '@/domain';
+
 /**
  * Hình dạng tài liệu Firestore. Tiền là số nguyên VND; thời gian là epoch ms (giống bản Room cũ).
  * Firestore không nhận `undefined` nên trường vắng mặt luôn là `null`.
@@ -9,6 +11,7 @@
  *   inbox/{id}                  thông báo gửi tới một tài khoản
  *   users/{uid}/friends/{fid}   { addedAt }: danh bạ riêng của uid (một chiều, chỉ chủ đọc/ghi)
  *   recovery/{phone}            mật khẩu khoá bằng mã khôi phục (xem recoveryCrypto.ts)
+ *   settlements/{id}            một lần tất toán gộp giữa hai người (xem PairSettlement)
  */
 
 export interface UserRecord {
@@ -70,6 +73,24 @@ export interface InboxRecord {
   billId: string | null;
   debtKey: string | null;
   createdAt: number;
+}
+
+/**
+ * Lần tất toán gộp: fromId chuyển amount cho toId để trả hết các khoản hai chiều trong lines.
+ * debtKeys = khoá của lines (rules dùng để cho người nhận xác nhận cả phần bù trừ). memberIds = [fromId, toId].
+ */
+export interface SettlementRecord {
+  id: string;
+  fromId: string;
+  toId: string;
+  memberIds: string[];
+  amount: number;
+  debtKeys: string[];
+  lines: SettlementLine[];
+  /** MARKED_PAID (chờ người nhận) | CONFIRMED | DISPUTED */
+  status: string;
+  createdAt: number;
+  updatedAt: number;
 }
 
 /** Một người trong danh sách bạn bè của mình. Một chiều: thêm bạn không cần người kia đồng ý. */

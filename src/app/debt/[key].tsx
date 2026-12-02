@@ -58,8 +58,10 @@ export default function DebtDetail() {
   const recentChange = role === 'DEBTOR' && !!creditorUser && creditorUser.qrUpdatedAt > 0 && qrAgo < RECENT_QR_CHANGE;
 
   const act = (action: Action, ok: string) => run(async () => { await repo.applyDebtAction(debtKey, action, me); toast(ok); });
-  const canPay = role === 'DEBTOR' && PaymentStateMachine.canApply(st, 'MARK_PAID', role);
-  const pendingCreditor = role === 'CREDITOR' && (st === 'PENDING' || st === 'DISPUTED');
+  // Khoản đang nằm trong lần tất toán gộp chờ xác nhận: chỉ xử lý ở màn tất toán, không trả / xác nhận riêng.
+  const locked = s.pendingSettlementOfDebt(debtKey);
+  const canPay = !locked && role === 'DEBTOR' && PaymentStateMachine.canApply(st, 'MARK_PAID', role);
+  const pendingCreditor = !locked && role === 'CREDITOR' && (st === 'PENDING' || st === 'DISPUTED');
   const guest = !!debtorUser?.guest;
   const qrName = 'chiabill-' + debtKey.replace(':', '-');
 
@@ -89,7 +91,11 @@ export default function DebtDetail() {
   }
 
   let note: { text: string; c: { bg: string; fg: string } } | null = null;
-  if (st === 'CONFIRMED') note = { text: `${creditor} đã xác nhận nhận tiền. Khoản này đã xong.`, c: PILL_OK };
+  if (locked && st !== 'CONFIRMED') {
+    const from = locked.fromId === me ? 'Bạn' : s.name(locked.fromId);
+    const to = locked.toId === me ? 'bạn' : s.name(locked.toId);
+    note = { text: `Khoản này nằm trong lần tất toán gộp: ${from} báo đã chuyển ${Money.format(locked.amount)} cho ${to}, đang chờ xác nhận. Xử lý ở màn tất toán.`, c: PILL_WARN };
+  } else if (st === 'CONFIRMED') note = { text: `${creditor} đã xác nhận nhận tiền. Khoản này đã xong.`, c: PILL_OK };
   else if (st === 'MARKED_PAID' && role === 'DEBTOR') note = { text: `Đang chờ ${creditor} xác nhận đã nhận tiền.`, c: PILL_WARN };
   else if (st === 'DISPUTED' && role === 'DEBTOR') {
     note = { text: `${creditor} báo chưa nhận được tiền. Kiểm tra lại giao dịch rồi bấm “Tôi đã chuyển”.`, c: PILL_ERR };
@@ -170,7 +176,7 @@ export default function DebtDetail() {
         </View>
       )}
 
-      {role === 'CREDITOR' && st === 'MARKED_PAID' && (
+      {!locked && role === 'CREDITOR' && st === 'MARKED_PAID' && (
         <Card style={{ gap: 8 }}>
           <Text style={{ fontWeight: '700' }}>{`${debtor} báo đã chuyển. Bạn đã nhận được tiền chưa?`}</Text>
           <Button title="Đã nhận tiền" onPress={() => act('CONFIRM', `Đã xác nhận nhận ${Money.format(d.amount)} từ ${debtor}.`)} />
@@ -199,7 +205,7 @@ export default function DebtDetail() {
       {role !== 'OTHER' && isOpen(st) && (
         <Button
           kind="outline"
-          title={`Gộp mọi khoản với ${role === 'DEBTOR' ? creditor : debtor}`}
+          title={`Tất toán gộp với ${role === 'DEBTOR' ? creditor : debtor}`}
           onPress={() => router.push({ pathname: '/person/[id]', params: { id: role === 'DEBTOR' ? d.creditorId : d.debtorId } })}
         />
       )}

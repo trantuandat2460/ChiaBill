@@ -1,28 +1,28 @@
 import * as Clipboard from 'expo-clipboard';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useRef, useState } from 'react';
-import { Text, View } from 'react-native';
+import { Pressable, Share, Text, View } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
 import {
   BankDirectory,
-  type Debt,
   Money,
   type PairAction,
   PairSettlement,
-  TransferContent,
+  type SettlementLine,
   VietQrCodec,
   isOpen,
 } from '@/domain';
 import { useAction, useLedger } from '@/state/AppContext';
 import { Avatar, Button, Card, Label, Loading, Muted, Pill, type RowData, Rows, Screen, confirm, toast } from '@/ui/components';
-import { PILL_ERR, PILL_NEUTRAL, PILL_WARN, colors, pairStateColors, pairStateLabel, statusColors, statusLabel } from '@/ui/theme';
-import { day } from '@/util/format';
+import { PILL_ERR, PILL_NEUTRAL, PILL_OK, PILL_WARN, colors, pairStateColors, pairStateLabel } from '@/ui/theme';
+import { ago, day } from '@/util/format';
 import { type QrHandle, saveToGallery } from '@/util/qrExport';
 
 /**
- * Gộp mọi khoản giữa mình và một người qua mọi hoá đơn, bù trừ hai chiều.
- * Bên phải trả quét một QR cho số chênh lệch và bấm "Tôi đã chuyển"; bên được trả xác nhận một lần
- * (đồng thời ghi phần mình nợ là đã trả bằng bù trừ); bên kia xác nhận phần bù trừ là xong.
+ * Tất toán gộp với một người qua mọi hoá đơn, bù trừ hai chiều.
+ * Bên nợ ròng xem bảng tất toán (ai nợ ai những hoá đơn nào, trừ ra sao), quét một QR cho số chênh lệch và bấm
+ * "Tôi đã chuyển": người kia nhận bảng đó kèm thông báo, kiểm tra tài khoản và xác nhận một lần là xong cả
+ * hai chiều.
  */
 export default function PersonDebts() {
   const { id: otherId } = useLocalSearchParams<{ id: string }>();
@@ -36,20 +36,27 @@ export default function PersonDebts() {
   const p = l.pair(me, otherId);
   const other = s.user(otherId);
   const name = s.name(otherId);
+  const myName = s.name(me);
   const guest = !!other?.guest;
-  const st = PairSettlement.pairState(p);
+  const pending = s.pendingSettlement(me, otherId);
+  const st = PairSettlement.pairState(p, me, pending);
   const open = p.iOwe.length + p.theyOwe.length > 0;
-  const both = p.iOwe.length > 0 && p.theyOwe.length > 0;
+  const nameOf = (id: string) => (id === me ? 'Bạn' : s.name(id));
+
+  // Bảng tất toán: lần đang chờ (giữ đúng như lúc lập) hoặc bản xem trước từ các khoản đang mở.
+  const preview = { fromId: p.net <= 0 ? me : otherId, toId: p.net <= 0 ? otherId : me, lines: s.settlementLines(me, otherId) };
+  const table = pending ?? preview;
+  const ex = PairSettlement.explain(table, nameOf);
+  const exShare = PairSettlement.explain(table, (id) => s.name(id));
+  const newSince = pending
+    ? [...p.iOwe, ...p.theyOwe].filter((d) => !pending.lines.some((x) => x.key === d.key)).length
+    : 0;
+
+  const iPay = !pending && !guest && open && p.net <= 0;
   const amount = Math.abs(p.net);
-
-  const target = p.net < 0 ? s.paymentTarget(otherId) : s.paymentTarget(me);
-  const content = TransferContent.forPair(p.net < 0 ? p.iOwe.length : p.theyOwe.length, p.net < 0 ? s.name(me) : name);
-  const payload = target && amount > 0 ? VietQrCodec.encode(target, amount, content) : null;
-
-  const plan = (a: PairAction) => PairSettlement.planPairAction(p, a, { offset: !guest });
-  const canPay = !guest && plan('PAY').length > 0 && p.net < 0;
-  const canSettle = plan('SETTLE').length > 0;
-  const canDispute = !guest && plan('DISPUTE').length > 0;
+  const target = s.paymentTarget(otherId);
+  const memo = PairSettlement.transferMemo(preview, myName);
+  const payload = iPay && target && amount > 0 ? VietQrCodec.encode(target, amount, memo) : null;
 
   async function act(a: PairAction, done: string) {
     setBusy(true);
@@ -62,41 +69,58 @@ export default function PersonDebts() {
 
   async function copy() {
     const text =
-      (target ? `${BankDirectory.nameOf(target.bankBin)} · STK ${target.accountNo}\n` : '') +
-      `Số tiền: ${amount}\nNội dung: ${content}`;
+      (target ? `${BankDirectory.nameOf(target.bankBin)} · STK ${target.accountNo} · ${target.accountName}\n` : '') +
+      `Số tiền: ${amount}\nNội dung: ${memo}\n\n${exShare.text}`;
     await Clipboard.setStringAsync(text);
-    toast('Đã sao chép thông tin chuyển khoản.');
+    toast('Đã sao chép thông tin chuyển khoản kèm bảng tất toán.');
   }
-
-  const equation = both
-    ? p.net < 0
-      ? `${Money.format(p.iOweTotal)} bạn nợ − ${Money.format(p.theyOweTotal)} ${name} nợ bạn`
-      : `${Money.format(p.theyOweTotal)} ${name} nợ bạn − ${Money.format(p.iOweTotal)} bạn nợ`
-    : null;
 
   let note: { text: string; c: { bg: string; fg: string } } | null = null;
-  if (st === 'WAITING') note = { text: `Bạn đã báo chuyển ${Money.format(amount)}. Đang chờ ${name} xác nhận.`, c: PILL_WARN };
-  else if (st === 'DISPUTED' && p.net < 0) {
-    note = { text: `${name} báo chưa nhận được tiền. Kiểm tra lại giao dịch rồi bấm “Tôi đã chuyển”.`, c: PILL_ERR };
-  } else if (st === 'DISPUTED') note = { text: `Bạn đã báo chưa nhận được. ${name} sẽ kiểm tra lại.`, c: PILL_ERR };
-  else if (guest && p.net < 0) {
-    note = { text: `${name} là khách nên không xác nhận được trong app. Trả trực tiếp cho ${name}.`, c: PILL_NEUTRAL };
+  if (pending && pending.fromId === me) {
+    note = {
+      text: pending.amount > 0
+        ? `Bạn đã báo chuyển ${Money.format(pending.amount)} ${ago(pending.createdAt)}. Đang chờ ${name} xác nhận; xác nhận xong là hết nợ cả hai chiều.`
+        : `Bạn đã đề nghị bù trừ hết ${ago(pending.createdAt)}. Đang chờ ${name} đồng ý.`,
+      c: PILL_WARN,
+    };
+  } else if (!pending && st === 'DISPUTED' && p.net < 0) {
+    note = { text: `${name} báo chưa nhận được lần chuyển trước. Kiểm tra lại giao dịch rồi bấm “Tôi đã chuyển” lần nữa.`, c: PILL_ERR };
+  } else if (!pending && st === 'DISPUTED') {
+    note = { text: `Bạn đã báo chưa nhận được. ${name} sẽ kiểm tra lại và tất toán lại.`, c: PILL_ERR };
+  } else if (guest && p.net < 0) {
+    note = { text: `${name} là khách nên không xác nhận được trong app. Trả trực tiếp cho ${name}, người tạo hoá đơn sẽ ghi nhận.`, c: PILL_NEUTRAL };
+  } else if (!pending && p.net > 0 && p.iOwe.length > 0) {
+    note = { text: `${name} là bên cần trả: khi ${name} chuyển ${Money.format(amount)} và bấm “Tôi đã chuyển”, bạn chỉ cần xác nhận một lần.`, c: PILL_NEUTRAL };
   }
 
-  const rows = (ds: readonly Debt[], iOwe: boolean): RowData[] =>
-    ds.map((d) => {
-      const b = l.bill(d.billId);
-      return {
-        key: d.key,
-        title: b?.title ?? 'Hoá đơn',
-        subtitle: `${iOwe ? `Bạn nợ ${name}` : `${name} nợ bạn`}${b ? ` · ${day(b.createdAt)}` : ''}`,
-        amount: (iOwe ? '−' : '+') + Money.format(d.amount),
-        amountColor: iOwe ? colors.owe : colors.brand,
-        pill: statusLabel(d.status),
-        pillColors: statusColors(d.status),
-        onPress: () => router.push({ pathname: '/debt/[key]', params: { key: d.key } }),
-      };
-    });
+  const lineRow = (x: SettlementLine) => (
+    <Pressable
+      key={x.key}
+      onPress={() => router.push({ pathname: '/debt/[key]', params: { key: x.key } })}
+      style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 4, gap: 8 }}
+    >
+      <Text style={{ flex: 1 }}>{`${x.title} · ${day(x.date)}`}</Text>
+      <Text style={{ fontVariant: ['tabular-nums'] }}>{Money.format(x.amount)}</Text>
+    </Pressable>
+  );
+  const group = (debtor: string, creditor: string, ls: readonly SettlementLine[], total: number) =>
+    ls.length > 0 && (
+      <View style={{ gap: 2 }}>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+          <Text style={{ fontWeight: '700' }}>{`${nameOf(debtor)} nợ ${creditor === me ? 'bạn' : s.name(creditor)}`}</Text>
+          <Text style={{ fontWeight: '700' }}>{Money.format(total)}</Text>
+        </View>
+        {ls.map(lineRow)}
+      </View>
+    );
+
+  const history: RowData[] = s.settlementHistory(me, otherId).slice(0, 5).map((x) => ({
+    key: x.id,
+    title: x.amount > 0 ? `${x.fromId === me ? 'Bạn' : name} chuyển ${Money.format(x.amount)}` : 'Bù trừ hết',
+    subtitle: `${new Set(x.lines.map((y) => y.billId)).size} hoá đơn · ${day(x.createdAt)}`,
+    pill: x.status === 'CONFIRMED' ? 'Xong' : 'Chưa nhận được',
+    pillColors: x.status === 'CONFIRMED' ? PILL_OK : PILL_ERR,
+  }));
   const doneCount = l.debtsBetween(me, otherId).filter((d) => !isOpen(d.status)).length;
 
   return (
@@ -118,7 +142,6 @@ export default function PersonDebts() {
             {Money.format(amount)}
           </Text>
         )}
-        {equation && <Muted>{equation}</Muted>}
         {open && <Pill text={pairStateLabel(st)} colors={pairStateColors(st)} />}
       </Card>
 
@@ -128,143 +151,157 @@ export default function PersonDebts() {
         </Card>
       )}
 
-      {/* Bên phải trả: một QR cho số chênh lệch */}
-      {canPay && payload && target && (
+      {/* Bảng tất toán: hoá đơn hai chiều và phép trừ */}
+      {table.lines.length > 0 && (
+        <>
+          <Label>{pending ? `Bảng tất toán · lập ${day(pending.createdAt)}` : 'Bảng tất toán'}</Label>
+          <Card style={{ gap: 10 }}>
+            {group(table.fromId, table.toId, ex.fromOwes, ex.fromTotal)}
+            {group(table.toId, table.fromId, ex.toOwes, ex.toTotal)}
+            {ex.toOwes.length > 0 && ex.fromOwes.length > 0 && (
+              <Text style={{ color: colors.muted }}>
+                {`Bù trừ: ${Money.format(ex.fromTotal)} − ${Money.format(ex.toTotal)} = ${Money.format(ex.amount)}`}
+              </Text>
+            )}
+            <Text style={{ fontWeight: '800', color: colors.brand }}>
+              {ex.amount > 0
+                ? `→ ${nameOf(table.fromId)} chuyển ${table.toId === me ? 'bạn' : nameOf(table.toId)} ${Money.format(ex.amount)}, xong cả ${ex.billCount} hoá đơn`
+                : `→ Không ai cần chuyển tiền, xong cả ${ex.billCount} hoá đơn`}
+            </Text>
+            <Button kind="outline" title="Gửi bảng tất toán (Zalo, Messenger…)" onPress={() => void Share.share({ message: exShare.text })} />
+          </Card>
+          {newSince > 0 && <Muted>{`Có ${newSince} khoản mới sau lần tất toán này; sẽ tính vào lần sau.`}</Muted>}
+        </>
+      )}
+
+      {/* Bên nợ ròng: một QR cho số chênh lệch */}
+      {iPay && payload && target && (
         <Card style={{ alignItems: 'center', gap: 8 }}>
           <QRCode value={payload} size={220} getRef={(c: unknown) => (qr.current = c as QrHandle)} />
           <Muted>Quét bằng app ngân hàng, số tiền đã điền sẵn</Muted>
           <Text style={{ fontWeight: '700' }}>{BankDirectory.nameOf(target.bankBin)}</Text>
           <Text>{target.maskedAccount()}</Text>
           <Muted>{target.accountName === '' ? '—' : target.accountName}</Muted>
-          <Muted>{`Nội dung: ${content}`}</Muted>
+          <Muted>{`Nội dung: ${memo}`}</Muted>
           <Text style={{ color: colors.muted, fontSize: 12, textAlign: 'center' }}>
             Trước khi bấm chuyển, đối chiếu tên người nhận mà app ngân hàng hiện ra.
           </Text>
         </Card>
       )}
-      {canPay && !target && (
+      {iPay && amount > 0 && !target && (
         <Card style={{ backgroundColor: colors.warnBg, gap: 8 }}>
           <Text style={{ fontWeight: '700', color: colors.warnFg }}>{`${name} chưa khai QR nhận tiền`}</Text>
           <Button
             title={`Nhắc ${name} khai QR`}
             onPress={async () => {
               await run(() =>
-                repo.sendReminder(otherId, me, `${s.name(me)} muốn trả bạn ${Money.format(amount)} nhưng bạn chưa khai QR nhận tiền. Vào tab Tôi để khai.`, null, null),
+                repo.sendReminder(otherId, me, `${myName} muốn trả bạn ${Money.format(amount)} nhưng bạn chưa khai QR nhận tiền. Vào tab Tôi để khai.`, null, null),
               );
               toast(`Đã nhắc ${name}.`);
             }}
           />
         </Card>
       )}
-      {canPay && (
+      {iPay && (
         <View style={{ gap: 8 }}>
           {payload && (
             <Button kind="outline" title="Lưu QR vào ảnh" onPress={async () => {
               try {
-                if (qr.current) await saveToGallery(qr.current, `chiabill-gop-${otherId}`);
+                if (qr.current) await saveToGallery(qr.current, `chiabill-tattoan-${otherId}`);
                 toast('Đã lưu vào thư viện ảnh. Mở app ngân hàng › Quét QR › chọn ảnh này.');
               } catch (e) {
                 toast(e instanceof Error ? e.message : String(e));
               }
             }} />
           )}
-          <Button kind="outline" title="Sao chép thông tin chuyển khoản" onPress={copy} />
+          {amount > 0 && <Button kind="outline" title="Sao chép thông tin chuyển khoản" onPress={copy} />}
           <Button
-            title={`Tôi đã chuyển ${Money.format(amount)}`}
+            title={amount > 0 ? `Tôi đã chuyển ${Money.format(amount)}` : 'Đề nghị bù trừ hết'}
             disabled={busy}
             onPress={() =>
               confirm(
-                `Báo đã chuyển ${Money.format(amount)}?`,
-                `${name} sẽ xác nhận một lần cho ${p.iOwe.length} khoản bạn nợ` +
-                  (both ? ` (đã trừ ${Money.format(p.theyOweTotal)} ${name} nợ bạn; phần này ${name} sẽ ghi là đã trả bằng bù trừ).` : '.'),
-                'Đã chuyển',
-                () => void act('PAY', `Đã báo ${name}. Chờ xác nhận.`),
+                amount > 0 ? `Báo đã chuyển ${Money.format(amount)}?` : 'Bù trừ hết?',
+                `${name} nhận bảng tất toán ${ex.billCount} hoá đơn và xác nhận một lần là xong mọi khoản giữa hai bạn` +
+                  (ex.toOwes.length > 0 ? `, kể cả ${Money.format(ex.toTotal)} ${name} nợ bạn.` : '.'),
+                amount > 0 ? 'Đã chuyển' : 'Gửi',
+                () => void act('PAY', `Đã gửi ${name} bảng tất toán. Chờ xác nhận.`),
               )
             }
           />
         </View>
       )}
+      {pending && pending.fromId === me && (
+        <Button
+          kind="outline"
+          title={`Nhắc ${name} xác nhận`}
+          onPress={async () => {
+            await run(() =>
+              repo.sendReminder(otherId, me, `${myName} nhắc bạn xác nhận lần tất toán ${Money.format(pending.amount)} (${ex.billCount} hoá đơn).`, null, null),
+            );
+            toast(`Đã nhắc ${name}.`);
+          }}
+        />
+      )}
 
-      {/* Bên được trả */}
-      {st === 'TO_CONFIRM' && canSettle && (
+      {/* Người nhận lần tất toán đang chờ */}
+      {pending && pending.toId === me && (
         <Card style={{ gap: 8 }}>
           <Text style={{ fontWeight: '700' }}>
-            {p.iOwe.length > 0
-              ? `${name} báo đã chuyển. Bạn đã nhận được ${Money.format(amount)} chưa?`
-              : `${name} báo đã trả ${Money.format(p.theyOweTotal)} (gồm cả phần bù trừ). Xác nhận để đóng các khoản.`}
+            {pending.amount > 0
+              ? `${name} báo đã chuyển ${Money.format(pending.amount)} cho bạn. Kiểm tra tài khoản rồi xác nhận.`
+              : `${name} đề nghị bù trừ hết, không ai cần chuyển tiền.`}
           </Text>
           <Button
-            title={p.iOwe.length > 0 ? `Đã nhận ${Money.format(amount)}` : 'Xác nhận, xong'}
+            title={pending.amount > 0 ? `Đã nhận ${Money.format(pending.amount)}, xong cả ${ex.billCount} hoá đơn` : 'Đồng ý bù trừ'}
             disabled={busy}
-            onPress={() => void act('SETTLE', p.iOwe.length > 0 ? `Đã xác nhận. ${name} sẽ xác nhận phần bù trừ.` : 'Đã xong các khoản với ' + name + '.')}
+            onPress={() => void act('CONFIRM', `Xong mọi khoản với ${name}.`)}
           />
-          {canDispute && (
+          {pending.amount > 0 && (
             <Button kind="outline" title="Chưa nhận được" disabled={busy} onPress={() => void act('DISPUTE', `Đã báo ${name} là bạn chưa nhận được.`)} />
           )}
         </Card>
       )}
-      {(st === 'TO_COLLECT' || (st === 'DISPUTED' && p.net > 0)) && canSettle && (
+
+      {/* Bên được trả, chưa có gì chờ */}
+      {!pending && open && p.net > 0 && (
         <View style={{ gap: 8 }}>
           {!guest && (
             <Button
               kind="outline"
               title={`Nhắc ${name}`}
               onPress={async () => {
+                const e = PairSettlement.explain(preview, (id) => s.name(id));
                 await run(() =>
-                  repo.sendReminder(
-                    otherId, me,
-                    `${s.name(me)} nhắc bạn trả ${Money.format(amount)} (gộp ${p.theyOwe.length} khoản` +
-                      (both ? `, đã trừ ${Money.format(p.iOweTotal)} ${s.name(me)} nợ bạn` : '') + '). Mở để xem QR.',
-                    null, null,
-                  ),
+                  repo.sendReminder(otherId, me, `${myName} nhắc bạn tất toán ${Money.format(amount)}: ${e.summary}. Mở để xem bảng và QR.`.slice(0, 1000), null, null),
                 );
                 toast(`Đã nhắc ${name}.`);
               }}
             />
           )}
-          <Button
-            title={`${name} đã trả ${Money.format(amount)}`}
-            disabled={busy}
-            onPress={() =>
-              confirm(
-                `Ghi nhận ${name} đã trả ${Money.format(amount)}?`,
-                `Xác nhận ${p.theyOwe.length} khoản ${name} nợ bạn` +
-                  (both && !guest ? `; ${p.iOwe.length} khoản bạn nợ ${name} được ghi là đã trả bằng bù trừ, chờ ${name} xác nhận.` : '.'),
-                'Ghi nhận',
-                () => void act('SETTLE', `Đã ghi nhận ${name} trả ${Money.format(amount)}.`),
-              )
-            }
-          />
+          {p.iOwe.length === 0 && (
+            <Button
+              title={`${name} đã trả ${Money.format(amount)}`}
+              disabled={busy}
+              onPress={() =>
+                confirm(
+                  `Ghi nhận ${name} đã trả ${Money.format(amount)}?`,
+                  `Xác nhận ${p.theyOwe.length} khoản ${name} nợ bạn là xong (vd đã nhận tiền mặt).`,
+                  'Ghi nhận',
+                  () => void act('COLLECT', `Đã ghi nhận ${name} trả ${Money.format(amount)}.`),
+                )
+              }
+            />
+          )}
         </View>
       )}
-      {st === 'EVEN' && canSettle && (
-        <Button
-          title="Bù trừ hết"
-          disabled={busy}
-          onPress={() =>
-            confirm(
-              'Bù trừ hết?',
-              `Hai bên nợ nhau ${Money.format(p.theyOweTotal)}, không ai cần chuyển tiền. ${name} sẽ xác nhận để đóng các khoản.`,
-              'Bù trừ',
-              () => void act('SETTLE', `Đã bù trừ. Chờ ${name} xác nhận.`),
-            )
-          }
-        />
-      )}
 
-      {p.theyOwe.length > 0 && (
+      {history.length > 0 && (
         <>
-          <Label>{`${name} nợ bạn · ${Money.format(p.theyOweTotal)}`}</Label>
-          <Rows rows={rows(p.theyOwe, false)} />
+          <Label>Các lần tất toán trước</Label>
+          <Rows rows={history} />
         </>
       )}
-      {p.iOwe.length > 0 && (
-        <>
-          <Label>{`Bạn nợ ${name} · ${Money.format(p.iOweTotal)}`}</Label>
-          <Rows rows={rows(p.iOwe, true)} />
-        </>
-      )}
-      {doneCount > 0 && <Muted>{`${doneCount} khoản đã xong với ${name}; xem trong từng hoá đơn.`}</Muted>}
+      {doneCount > 0 && <Muted>{`${doneCount} khoản đã xong với ${name}; chạm một dòng trong bảng để xem từng khoản.`}</Muted>}
     </Screen>
   );
 }

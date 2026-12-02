@@ -5,8 +5,10 @@ import type {
   DebtStatusRecord,
   FriendRecord,
   InboxRecord,
+  SettlementRecord,
   UserRecord,
 } from './records';
+import type { SettlementLine } from '@/domain';
 
 type Snap = DocumentSnapshot<DocumentData> | QueryDocumentSnapshot<DocumentData>;
 
@@ -74,5 +76,37 @@ export function inboxFrom(s: Snap): InboxRecord {
     billId: strOrNull(d.billId),
     debtKey: strOrNull(d.debtKey),
     createdAt: num(d.createdAt),
+  };
+}
+
+function lineFrom(v: unknown): SettlementLine | null {
+  if (typeof v !== 'object' || v == null) return null;
+  const d = v as Record<string, unknown>;
+  const key = str(d.key);
+  if (key === '') return null;
+  return {
+    key,
+    billId: str(d.billId),
+    title: str(d.title, 'Hoá đơn'),
+    date: num(d.date),
+    debtorId: str(d.debtorId),
+    creditorId: str(d.creditorId),
+    amount: num(d.amount),
+  };
+}
+
+export function settlementFrom(s: Snap): SettlementRecord {
+  const d = s.data() ?? {};
+  return {
+    id: s.id,
+    fromId: str(d.fromId),
+    toId: str(d.toId),
+    memberIds: strArray(d.memberIds),
+    amount: num(d.amount),
+    debtKeys: strArray(d.debtKeys),
+    lines: (Array.isArray(d.lines) ? d.lines : []).map(lineFrom).filter((l): l is SettlementLine => l != null),
+    status: str(d.status, 'MARKED_PAID'),
+    createdAt: num(d.createdAt),
+    updatedAt: num(d.updatedAt),
   };
 }
