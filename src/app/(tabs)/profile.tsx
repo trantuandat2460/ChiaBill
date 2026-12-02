@@ -88,7 +88,9 @@ export default function Profile() {
       subtitle: e.message,
       multiline: true,
       onPress:
-        e.debtKey && s.ledger().debt(e.debtKey)
+        e.settlementId && s.settlement(e.settlementId)
+          ? () => router.push({ pathname: "/settlement/[id]", params: { id: e.settlementId as string } })
+          : e.debtKey && s.ledger().debt(e.debtKey)
           ? () =>
               router.push({
                 pathname: "/debt/[key]",

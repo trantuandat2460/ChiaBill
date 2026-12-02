@@ -1,7 +1,6 @@
 import {
   type DocumentReference,
   type Firestore,
-  type Transaction,
   collection,
   disableNetwork,
   doc,
@@ -10,18 +9,24 @@ import {
   getDocs,
   query,
   runTransaction,
+  setDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
 import {
   type Action,
   BillSpec,
+  type CancelReason,
+  type Draft,
   Ledger,
-  type PairAction,
+  MAX_SETTLEMENT_BILLS,
+  MAX_SETTLEMENT_MEMBERS,
   PairSettlement,
-  type PairStep,
-  type Plan,
   type Settlement,
+  type SettlementLine,
+  Settlements,
+  isGuestId,
+  isOpen,
   type DebtStatus,
   Money,
   PaymentStateMachine,
@@ -33,7 +38,7 @@ import {
   splitDebtKey,
 } from '@/domain';
 import type { AppSnapshot } from './AppSnapshot';
-import { billFrom, settlementFrom, statusFrom, userFrom } from './docs';
+import { billFrom, linesFrom, settlementFrom, statusFrom, userFrom } from './docs';
 import { type BillInput, LedgerError, type LedgerRepository, type Unsubscribe } from './LedgerRepository';
 import { colorIndexFor, toBill, toSettlement } from './mappers';
 import type { BillRecord, DebtStatusRecord, UserRecord } from './records';
@@ -54,6 +59,7 @@ interface Notice {
   message: string;
   billId?: string | null;
   debtKey?: string | null;
+  settlementId?: string | null;
 }
 
 /**
@@ -113,6 +119,7 @@ export class FirebaseLedgerRepository implements LedgerRepository {
           message: n.message,
           billId: n.billId ?? null,
           debtKey: n.debtKey ?? null,
+          settlementId: n.settlementId ?? null,
           createdAt: this.now(),
         },
       });
@@ -228,6 +235,7 @@ export class FirebaseLedgerRepository implements LedgerRepository {
     if (old && actorId !== old.createdBy && actorId !== old.payerId) {
       return fail('Chỉ người tạo hoặc người trả được sửa hoá đơn này.');
     }
+    if (old) await this.failIfLocked(old.id, actorId, 'sửa');
 
     // Thứ tự người tham gia quyết định ai nhận đồng dư. Sửa hoá đơn: người cũ giữ chỗ, người mới nối vào cuối.
     const wanted = [...new Set(input.spec.participants)];
@@ -323,6 +331,7 @@ export class FirebaseLedgerRepository implements LedgerRepository {
     if (actorId !== bill.createdBy && actorId !== bill.payerId) {
       fail('Chỉ người tạo hoặc người trả được xoá hoá đơn này.');
     }
+    await this.failIfLocked(billId, actorId, 'xoá');
     const statuses = await this.statusesOfBillNow(billId);
     const confirmed = new Set(statuses.filter((s) => s.status === 'CONFIRMED').map((s) => s.debtorId));
     if (confirmed.size > 0) {
@@ -357,7 +366,7 @@ export class FirebaseLedgerRepository implements LedgerRepository {
     const line = SplitEngine.split(toBill(be).spec, be.participants).lineOf(debtorId);
     if (line == null || debtorId === be.payerId || line.amount <= 0) fail('Khoản nợ không còn.');
 
-    if ((await this.pendingSettlementsNow(actorId)).some((x) => x.lines.some((l) => l.key === debtKey))) {
+    if ((await this.lockedKeys(actorId)).has(debtKey)) {
       fail('Khoản này nằm trong một lần tất toán gộp đang chờ xác nhận. Mở màn Tất toán với người đó để xử lý.');
     }
     const role = PaymentStateMachine.roleOf(actorId, debtorId, be.payerId);
@@ -391,10 +400,11 @@ export class FirebaseLedgerRepository implements LedgerRepository {
     });
   }
 
-  /** Sổ nợ dựng từ các hoá đơn có cả hai người, với trạng thái mới nhất trên server. */
-  private async pairLedgerNow(a: string, b: string): Promise<{ ledger: Ledger; bills: Map<string, BillRecord> }> {
-    const q = await getDocs(query(collection(this.db, 'bills'), where('memberIds', 'array-contains', a)));
-    const bills = new Map(q.docs.map(billFrom).filter((x) => x.memberIds.includes(b)).map((x) => [x.id, x]));
+  /** Sổ nợ của actor (mọi hoá đơn có actor), với trạng thái mới nhất trên server. only: chỉ hoá đơn có cả người này. */
+  private async ledgerNow(actorId: string, only: string | null = null): Promise<{ ledger: Ledger; bills: Map<string, BillRecord> }> {
+    const q = await getDocs(query(collection(this.db, 'bills'), where('memberIds', 'array-contains', actorId)));
+    const recs = q.docs.map(billFrom).filter((x) => only == null || x.memberIds.includes(only));
+    const bills = new Map(recs.map((x) => [x.id, x]));
     const statuses = new Map<string, DebtStatus>();
     for (const id of bills.keys()) {
       for (const st of await this.statusesOfBillNow(id)) {
@@ -402,7 +412,7 @@ export class FirebaseLedgerRepository implements LedgerRepository {
         if (parsed) statuses.set(st.key, parsed);
       }
     }
-    const domainBills = [...bills.values()].flatMap((x) => {
+    const domainBills = recs.flatMap((x) => {
       try {
         return [toBill(x)];
       } catch {
@@ -412,123 +422,267 @@ export class FirebaseLedgerRepository implements LedgerRepository {
     return { ledger: new Ledger(domainBills, statuses), bills };
   }
 
-  /** Các lần tất toán đang chờ có actor (truy vấn phải có array-contains để rules cho đọc). */
-  private async pendingSettlementsNow(actorId: string): Promise<Settlement[]> {
+  private info(bills: Map<string, BillRecord>) {
+    return (id: string) => ({ title: bills.get(id)?.title || 'Hoá đơn', date: bills.get(id)?.createdAt ?? 0 });
+  }
+
+  /** Các lần tất toán đang mở có actor (truy vấn phải có array-contains để rules cho đọc). */
+  private async openSettlementsNow(actorId: string): Promise<Settlement[]> {
     const q = await getDocs(query(collection(this.db, 'settlements'), where('memberIds', 'array-contains', actorId)));
     return q.docs
       .map((d) => toSettlement(settlementFrom(d)))
-      .filter((x): x is Settlement => x != null && x.status === 'MARKED_PAID');
+      .filter((x): x is Settlement => x != null && x.status === 'OPEN');
   }
 
-  async applyPairAction(otherId: string, action: PairAction, actorId: string): Promise<number> {
-    if (otherId === actorId) return fail('Không tất toán với chính mình.');
-    const other = (await this.userNow(otherId)) ?? fail('Tài khoản không còn.');
-    const { ledger, bills } = await this.pairLedgerNow(actorId, otherId);
-    const pair = ledger.pair(actorId, otherId);
-    const pending = PairSettlement.pendingBetween(await this.pendingSettlementsNow(actorId), actorId, otherId);
-    const me = await this.nameOf(actorId);
-    const name = (id: string) => (id === actorId ? me : id === otherId ? other.name : '?');
-    const unwrap = (plan: Plan): PairStep[] => ('error' in plan ? fail(plan.error) : plan.steps);
+  /** Khoá: khoản đang nằm trong một lần tất toán mở thì không trả / sửa riêng. */
+  private async lockedKeys(actorId: string, except: string | null = null): Promise<Map<string, Settlement>> {
+    const out = new Map<string, Settlement>();
+    for (const s of await this.openSettlementsNow(actorId)) {
+      if (s.id === except) continue;
+      for (const l of s.lines) out.set(l.key, s);
+    }
+    return out;
+  }
 
-    if (action === 'PAY') {
-      if (other.guest) fail('Khách không có tài khoản nên không xác nhận được tất toán gộp. Trả từng khoản trong hoá đơn.');
-      if (pending) {
-        fail(pending.fromId === actorId
-          ? 'Bạn đã báo chuyển rồi, đang chờ người kia xác nhận.'
-          : `${other.name} vừa báo đã chuyển cho bạn. Xác nhận lần đó trước.`);
+  /** Hoá đơn có khoản nằm trong lần tất toán đang mở (mà actor thấy) thì không sửa / xoá được. */
+  private async failIfLocked(billId: string, actorId: string, verb: string): Promise<void> {
+    for (const s of await this.openSettlementsNow(actorId)) {
+      if (s.lines.some((l) => l.billId === billId)) {
+        fail(`Hoá đơn đang nằm trong một lần tất toán chưa xong. Xong hoặc huỷ lần đó rồi mới ${verb} được.`);
       }
-      const plan = PairSettlement.planPay(pair, actorId);
-      const steps = unwrap(plan);
-      const lines = PairSettlement.linesOf(pair, (id) => ({ title: bills.get(id)?.title || 'Hoá đơn', date: bills.get(id)?.createdAt ?? 0 }));
-      const ex = PairSettlement.explain({ fromId: actorId, toId: otherId, lines }, name);
-      const message =
-        ex.amount > 0
-          ? `${me} báo đã chuyển ${Money.format(ex.amount)} để tất toán ${ex.billCount} hoá đơn: ${ex.summary}. Mở để xác nhận.`
-          : `${me} đề nghị bù trừ hết ${ex.billCount} hoá đơn (hai bên nợ nhau bằng nhau): ${ex.summary}. Mở để xác nhận.`;
-      const [inbox] = await this.inboxDocs(actorId, [{ to: otherId, message: message.slice(0, 1000) }]);
-      const sref = doc(collection(this.db, 'settlements'));
-      const expected = new Map([...pair.iOwe, ...pair.theyOwe].map((d) => [d.key, d.status]));
-      await runTransaction(this.db, async (tx) => {
-        await this.expectStatuses(tx, expected);
-        const at = this.now();
-        tx.set(sref, {
-          fromId: actorId,
-          toId: otherId,
-          memberIds: [actorId, otherId],
-          amount: ex.amount,
-          debtKeys: lines.map((l) => l.key),
-          lines: lines.map((l) => ({ ...l })),
-          status: 'MARKED_PAID',
-          createdAt: at,
-          updatedAt: at,
-        });
-        for (const x of steps) this.setStatus(tx, x, sref.id);
-        if (inbox) tx.set(inbox.ref, inbox.data);
-      });
-      return steps.length;
     }
+  }
 
-    if (action === 'COLLECT') {
-      if (pending) fail('Đang có lần tất toán chờ xác nhận giữa hai bạn.');
-      const steps = unwrap(PairSettlement.planCollect(pair));
-      const total = steps.reduce((t, x) => t + (ledger.debt(x.key)?.amount ?? 0), 0);
-      const [inbox] = await this.inboxDocs(actorId, [
-        { to: otherId, message: `${me} đã xác nhận nhận đủ ${Money.format(total)} (${steps.length} khoản). Xong các khoản giữa hai bạn.` },
-      ]);
-      await runTransaction(this.db, async (tx) => {
-        await this.expectStatuses(tx, new Map(steps.map((x) => [x.key, x.from])));
-        for (const x of steps) this.setStatus(tx, x, null);
-        if (inbox) tx.set(inbox.ref, inbox.data);
-      });
-      return steps.length;
+  async publishDebtSummary(actorId: string, lines: readonly SettlementLine[]): Promise<void> {
+    const counterparties = [...new Set(lines.flatMap((l) => [l.debtorId, l.creditorId]))].filter((id) => id !== actorId);
+    await setDoc(this.ref('debtSummaries', actorId), {
+      counterparties,
+      lines: lines.map((l) => ({ ...l })),
+      updatedAt: this.now(),
+    });
+  }
+
+  async circleDraft(actorId: string): Promise<{ draft: Draft; names: Record<string, string> }> {
+    const { ledger, bills } = await this.ledgerNow(actorId);
+    const mine = ledger
+      .debts()
+      .filter((d) => isOpen(d.status) && (d.debtorId === actorId || d.creditorId === actorId))
+      .map((d) => Settlements.lineOf(d, this.info(bills)));
+    const others = new Map<string, SettlementLine[]>();
+    for (const id of new Set(mine.flatMap((l) => [l.debtorId, l.creditorId]))) {
+      if (id === actorId || isGuestId(id)) continue;
+      try {
+        const snap = await getDoc(this.ref('debtSummaries', id));
+        if (snap.exists()) others.set(id, linesFrom(snap.data()?.lines));
+      } catch {
+        // Người kia chưa cập nhật danh sách (chưa mở app từ khi có khoản với mình): bỏ qua.
+      }
     }
+    // Khoản đang nằm trong lần tất toán mở khác của mình thì để lần đó xử lý.
+    const locked = await this.lockedKeys(actorId);
+    const lines = Settlements.circleLines(actorId, mine, others).filter((l) => !locked.has(l.key));
+    const draft = Settlements.draftOf(lines, actorId);
+    const names: Record<string, string> = {};
+    for (const id of draft.memberIds) names[id] = await this.nameOf(id);
+    return { draft, names };
+  }
 
-    // CONFIRM / DISPUTE: người nhận xử lý lần tất toán đang chờ.
-    if (!pending || pending.toId !== actorId) return fail('Không có lần tất toán nào chờ bạn xác nhận.');
-    const current = (key: string) => ledger.debt(key);
-    const steps = unwrap(
-      action === 'CONFIRM'
-        ? PairSettlement.planConfirm(pending, actorId, current)
-        : PairSettlement.planDispute(pending, actorId, current),
+  async startSettlement(actorId: string, with_: string | null): Promise<string> {
+    let draft: Draft;
+    if (with_ != null) {
+      if (with_ === actorId) fail('Không tất toán với chính mình.');
+      const other = (await this.userNow(with_)) ?? fail('Tài khoản không còn.');
+      if (other.guest) fail('Khách không có tài khoản nên không xác nhận được tất toán. Trả từng khoản trong hoá đơn.');
+      const { ledger, bills } = await this.ledgerNow(actorId, with_);
+      const p = ledger.pair(actorId, with_);
+      if (p.iOwe.length + p.theyOwe.length === 0) fail('Không còn khoản nào giữa hai bạn.');
+      if (p.net > 0) fail('Người kia mới là bên cần trả. Chờ họ chuyển hoặc gửi nhắc.');
+      draft = PairSettlement.pairDraft(actorId, p, this.info(bills));
+    } else {
+      draft = (await this.circleDraft(actorId)).draft;
+      if (draft.memberIds.length < 3) fail('Chưa có ai để tất toán chung: các khoản của bạn chỉ liên quan tới từng người một.');
+    }
+    if (draft.lines.length === 0) fail('Không còn khoản nào để tất toán.');
+    if (new Set(draft.lines.map((l) => l.billId)).size > MAX_SETTLEMENT_BILLS) {
+      fail(`Quá ${MAX_SETTLEMENT_BILLS} hoá đơn trong một lần. Trả riêng bớt vài khoản rồi tất toán phần còn lại.`);
+    }
+    if (draft.memberIds.length > MAX_SETTLEMENT_MEMBERS) fail(`Quá ${MAX_SETTLEMENT_MEMBERS} người trong một lần tất toán.`);
+    const locked = await this.lockedKeys(actorId);
+    const busy = draft.lines.find((l) => locked.has(l.key));
+    if (busy) fail(`Khoản “${busy.title}” đang nằm trong một lần tất toán chưa xong. Xử lý lần đó trước.`);
+    const { ledger } = await this.ledgerNow(actorId);
+    const bad = Settlements.verifyFor(draft, actorId, (k) => ledger.debt(k));
+    if (bad) fail(bad);
+
+    // Hai người: người lập là người chuyển (hoặc bằng nhau), nên lập cũng là báo "Tôi đã chuyển".
+    const approveNow = with_ != null;
+    const names = new Map<string, string>();
+    for (const id of draft.memberIds) names.set(id, await this.nameOf(id));
+    const name = (id: string) => names.get(id) ?? '?';
+    const me = name(actorId);
+    const ex = Settlements.explain(draft, name);
+    const sref = doc(collection(this.db, 'settlements'));
+    const notices: Notice[] = draft.memberIds
+      .filter((id) => id !== actorId)
+      .map((id) => {
+        if (with_ != null) {
+          const amount = draft.transfers[0]?.amount ?? 0;
+          return {
+            to: id,
+            settlementId: sref.id,
+            message: (amount > 0
+              ? `${me} báo đã chuyển ${Money.format(amount)} để tất toán ${ex.billCount} hoá đơn: ${ex.summary}. Mở để xác nhận.`
+              : `${me} đề nghị bù trừ hết ${ex.billCount} hoá đơn (hai bên nợ nhau bằng nhau): ${ex.summary}. Mở để xác nhận.`
+            ).slice(0, 1000),
+          };
+        }
+        return {
+          to: id,
+          settlementId: sref.id,
+          message: `${me} lập tất toán chung ${draft.memberIds.length} người (${ex.billCount} hoá đơn): ${Settlements.partSentence(draft, id, name)}. Mở để xem bảng và xác nhận.`.slice(0, 1000),
+        };
+      });
+    const inbox = await this.inboxDocs(actorId, notices);
+    const at = this.now();
+    const batch = writeBatch(this.db);
+    batch.set(sref, {
+      createdBy: actorId,
+      memberIds: [...draft.memberIds],
+      transfers: draft.transfers.map((t) => ({ ...t })),
+      debtKeys: draft.lines.map((l) => l.key),
+      lines: draft.lines.map((l) => ({ ...l })),
+      approvedBy: approveNow ? [actorId] : [],
+      status: 'OPEN',
+      cancelledBy: null,
+      cancelReason: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    for (const n of inbox) batch.set(n.ref, n.data);
+    await batch.commit();
+    return sref.id;
+  }
+
+  async approveSettlement(settlementId: string, actorId: string): Promise<boolean> {
+    const sref = this.ref('settlements', settlementId);
+    const snap = await getDoc(sref);
+    const s = snap.exists() ? toSettlement(settlementFrom(snap)) : null;
+    if (!s) return fail('Lần tất toán không còn.');
+    if (s.status !== 'OPEN') return fail('Lần tất toán này đã xong hoặc đã huỷ.');
+    if (s.approvedBy.includes(actorId)) return fail('Bạn đã xác nhận rồi.');
+    const { ledger } = await this.ledgerNow(actorId);
+    const bad = Settlements.verifyFor(s, actorId, (k) => ledger.debt(k));
+    if (bad) fail(bad);
+    const locked = await this.lockedKeys(actorId, s.id);
+    const busy = s.lines.find((l) => locked.has(l.key));
+    if (busy) fail(`Khoản “${busy.title}” cũng đang nằm trong một lần tất toán khác. Huỷ một trong hai lần.`);
+
+    const names = new Map<string, string>();
+    for (const id of s.memberIds) names.set(id, await this.nameOf(id));
+    const name = (id: string) => names.get(id) ?? '?';
+    const me = name(actorId);
+    const ex = Settlements.explain(s, name);
+    const others = s.memberIds.filter((id) => id !== actorId);
+    const two = s.memberIds.length === 2;
+    const amountIn = s.transfers.filter((t) => t.to === actorId).reduce((t, x) => t + x.amount, 0);
+    const doneNotices = await this.inboxDocs(
+      actorId,
+      others.map((to) => ({
+        to,
+        settlementId: s.id,
+        message: two
+          ? amountIn > 0
+            ? `${me} đã xác nhận nhận ${Money.format(amountIn)}. Xong cả ${ex.billCount} hoá đơn giữa hai bạn.`
+            : `${me} đã đồng ý bù trừ. Xong cả ${ex.billCount} hoá đơn giữa hai bạn.`
+          : `Xong tất toán chung với ${others.filter((x) => x !== to).map(name).concat(me).join(', ')}: ${ex.billCount} hoá đơn đã thanh toán.`,
+      })),
     );
-    const ex = PairSettlement.explain(pending, name);
+    // Người chuyển báo đã chuyển: người nhận cần biết để kiểm tài khoản.
+    const paidNotices = await this.inboxDocs(
+      actorId,
+      s.transfers
+        .filter((t) => t.from === actorId)
+        .map((t) => ({
+          to: t.to,
+          settlementId: s.id,
+          message: `${me} báo đã chuyển ${Money.format(t.amount)} cho bạn (tất toán ${two ? 'gộp' : 'chung'} ${ex.billCount} hoá đơn). Mở để xác nhận.`,
+        })),
+    );
+
+    let done = false;
+    await runTransaction(this.db, async (tx) => {
+      const curSnap = await tx.get(sref);
+      const cur = curSnap.exists() ? toSettlement(settlementFrom(curSnap)) : null;
+      if (!cur || cur.status !== 'OPEN') fail('Lần tất toán này vừa được xử lý hoặc huỷ. Mở lại màn này.');
+      if (cur.approvedBy.includes(actorId)) fail('Bạn đã xác nhận rồi.');
+      const approvedBy = [...cur.approvedBy, actorId];
+      done = cur.memberIds.every((id) => approvedBy.includes(id));
+      tx.update(sref, { approvedBy, status: done ? 'CONFIRMED' : 'OPEN', updatedAt: this.now() });
+      if (done) {
+        // Đóng mọi khoản. Không đọc lại trạng thái: người xác nhận cuối có thể không thuộc hoá đơn đó;
+        // rules chặn nếu khoản đã CONFIRMED theo cách khác (cả lần ghi thất bại).
+        for (const l of cur.lines) {
+          tx.set(this.ref('debtStatuses', l.key), {
+            billId: l.billId,
+            debtorId: l.debtorId,
+            status: 'CONFIRMED',
+            updatedAt: this.now(),
+            settlementId: cur.id,
+          });
+        }
+      }
+      for (const n of done ? doneNotices : paidNotices) tx.set(n.ref, n.data);
+    });
+    return done;
+  }
+
+  async cancelSettlement(settlementId: string, actorId: string, reason: CancelReason): Promise<void> {
+    const sref = this.ref('settlements', settlementId);
+    const snap = await getDoc(sref);
+    const s = snap.exists() ? toSettlement(settlementFrom(snap)) : null;
+    if (!s) return fail('Lần tất toán không còn.');
+    if (s.status !== 'OPEN') return fail('Lần tất toán này đã xong hoặc đã huỷ.');
+    const me = await this.nameOf(actorId);
+    const incoming = s.transfers.filter((t) => t.to === actorId).reduce((t, x) => t + x.amount, 0);
     const message =
-      action === 'CONFIRM'
-        ? ex.amount > 0
-          ? `${me} đã xác nhận nhận ${Money.format(ex.amount)}. Xong cả ${ex.billCount} hoá đơn giữa hai bạn.`
-          : `${me} đã đồng ý bù trừ. Xong cả ${ex.billCount} hoá đơn giữa hai bạn.`
-        : `${me} báo chưa nhận được ${Money.format(ex.amount)} bạn báo đã chuyển để tất toán. Kiểm tra lại giao dịch rồi tất toán lại.`;
-    const [inbox] = await this.inboxDocs(actorId, [{ to: otherId, message }]);
-    const sref = this.ref('settlements', pending.id);
+      reason === 'NOT_RECEIVED'
+        ? `${me} báo chưa nhận được ${Money.format(incoming)} trong lần tất toán. Lần này đã huỷ, các khoản giữ nguyên; kiểm tra lại giao dịch rồi tất toán lại.`
+        : `${me} đã huỷ lần tất toán. Các khoản giữ nguyên.`;
+    const inbox = await this.inboxDocs(
+      actorId,
+      s.memberIds.filter((id) => id !== actorId).map((to) => ({ to, message, settlementId: s.id })),
+    );
     await runTransaction(this.db, async (tx) => {
       const cur = await tx.get(sref);
-      if (!cur.exists() || cur.data()?.status !== 'MARKED_PAID') fail('Lần tất toán này vừa được xử lý. Mở lại màn này.');
-      await this.expectStatuses(tx, new Map(steps.map((x) => [x.key, x.from])));
-      tx.update(sref, { status: action === 'CONFIRM' ? 'CONFIRMED' : 'DISPUTED', updatedAt: this.now() });
-      for (const x of steps) this.setStatus(tx, x, pending.id);
+      if (!cur.exists() || cur.data()?.status !== 'OPEN') fail('Lần tất toán này vừa được xử lý. Mở lại màn này.');
+      tx.update(sref, { status: 'CANCELLED', cancelledBy: actorId, cancelReason: reason, updatedAt: this.now() });
+      for (const n of inbox) tx.set(n.ref, n.data);
+    });
+  }
+
+  async collectFrom(otherId: string, actorId: string): Promise<number> {
+    const { ledger } = await this.ledgerNow(actorId, otherId);
+    const pair = ledger.pair(actorId, otherId);
+    const locked = await this.lockedKeys(actorId);
+    if (pair.theyOwe.some((d) => locked.has(d.key))) fail('Đang có lần tất toán chưa xong với người này.');
+    const plan = PairSettlement.planCollect(pair);
+    if ('error' in plan) return fail(plan.error);
+    const total = plan.steps.reduce((t, x) => t + (ledger.debt(x.key)?.amount ?? 0), 0);
+    const me = await this.nameOf(actorId);
+    const [inbox] = await this.inboxDocs(actorId, [
+      { to: otherId, message: `${me} đã xác nhận nhận đủ ${Money.format(total)} (${plan.steps.length} khoản). Xong các khoản giữa hai bạn.` },
+    ]);
+    await runTransaction(this.db, async (tx) => {
+      const refs = plan.steps.map((x) => this.ref('debtStatuses', x.key));
+      const cur = await Promise.all(refs.map((r) => tx.get(r)));
+      plan.steps.forEach((x, i) => {
+        const now = parseDebtStatus(cur[i].exists() ? String(cur[i].data()?.status) : undefined) ?? 'PENDING';
+        if (now !== x.from) fail('Có khoản vừa được người kia cập nhật. Mở lại màn này rồi thử lại.');
+      });
+      plan.steps.forEach((x, i) => tx.set(refs[i], { billId: x.billId, debtorId: x.debtorId, status: x.to, updatedAt: this.now() }));
       if (inbox) tx.set(inbox.ref, inbox.data);
     });
-    return steps.length;
-  }
-
-  /** Đọc lại trạng thái trong transaction; khác lúc lập kế hoạch thì dừng (người kia vừa thao tác). */
-  private async expectStatuses(tx: Transaction, expected: Map<string, DebtStatus>): Promise<void> {
-    const keys = [...expected.keys()];
-    const cur = await Promise.all(keys.map((k) => tx.get(this.ref('debtStatuses', k))));
-    keys.forEach((k, i) => {
-      const now = parseDebtStatus(cur[i].exists() ? String(cur[i].data()?.status) : undefined) ?? 'PENDING';
-      if (now !== expected.get(k)) fail('Có khoản vừa được người kia cập nhật. Mở lại màn này rồi thử lại.');
-    });
-  }
-
-  private setStatus(tx: Transaction, x: PairStep, settlementId: string | null): void {
-    tx.set(this.ref('debtStatuses', x.key), {
-      billId: x.billId,
-      debtorId: x.debtorId,
-      status: x.to,
-      updatedAt: this.now(),
-      ...(settlementId ? { settlementId } : {}),
-    });
+    return plan.steps.length;
   }
 
   async sendReminder(
@@ -537,8 +691,9 @@ export class FirebaseLedgerRepository implements LedgerRepository {
     message: string,
     billId: string | null,
     debtKey: string | null,
+    settlementId: string | null = null,
   ): Promise<void> {
-    const docs = await this.inboxDocs(fromId, [{ to: recipientId, message, billId, debtKey }]);
+    const docs = await this.inboxDocs(fromId, [{ to: recipientId, message, billId, debtKey, settlementId }]);
     if (docs.length === 0) return;
     const b = writeBatch(this.db);
     for (const d of docs) b.set(d.ref, d.data);

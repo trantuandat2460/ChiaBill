@@ -34,7 +34,7 @@ src/domain/
   model/    types.ts (DebtStatus, Category, Debt, ShareLine), Money, BillSpec, Bill, SplitResult,
             ReceiptScan (validates what the model read from a receipt photo)
   split/    SplitEngine (split, check, equal)
-  ledger/   Ledger, PaymentStateMachine, PairSettlement (per-person netting across bills)
+  ledger/   Ledger, PaymentStateMachine, PairSettlement (per-person balance), Settlement (group settlement across bills)
   qr/       Tlv, Crc16, VietQrCodec, TransferContent, PaymentTarget, BankDirectory, QrError
   user/     PhoneNumber, RecoveryCode
 src/data/
@@ -51,7 +51,7 @@ src/data/
 src/state/          AppContext, notifications
 src/ui/             theme, components, RecoveryCodeModal, bill/billDraft (people, guests, applyReceipt), bill/billStatus, bill/ReceiptScanCard
 src/app/            login, forgot-password, (tabs)/{index,debts,friends,profile},
-                    bill/[id], bill/edit, debt/[key], person/[id], qr-setup
+                    bill/[id], bill/edit, debt/[key], person/[id], settlement/[id], settlement/new, qr-setup
 ```
 
 ### 3.1 Screens → functional requirements
@@ -73,7 +73,8 @@ src/app/            login, forgot-password, (tabs)/{index,debts,friends,profile}
 | `phones/{phone}` | uid | Exact lookup + uniqueness. Created in the same batch as `users/{uid}`; rules check `getAfter(users/uid).phone == phone`. |
 | `bills/{id}` | title, payerId, subtotal, **participants[]** (ordered), **memberIds[]**, category, createdBy, createdAt (= spend date), updatedAt | No groups: a bill is the event. `subtotal` is split equally among `participants` in that order (leftover đồng to the first ones); edits keep the order and append new people. `memberIds` = {createdBy, payerId} ∪ participants, used by the query `array-contains uid` and by the rules. Per-person shares are **not** stored. |
 | `debtStatuses/{billId:debtorId}` | billId, debtorId, status, updatedAt, settlementId? | Missing = `PENDING`. Read per bill with `where('billId','==',id)`; the rules look up the bill's `memberIds`. |
-| `settlements/{id}` | fromId, toId, memberIds [from, to], amount, debtKeys[], lines[] {key, billId, title, date, debtorId, creditorId, amount}, status (MARKED_PAID/CONFIRMED/DISPUTED), createdAt, updatedAt | Per-person settlement (§7.1). Only the two people read it (query `memberIds array-contains uid`); fromId creates, toId confirms or disputes; never deleted. |
+| `settlements/{id}` | createdBy, memberIds[], transfers[] {from, to, amount}, debtKeys[], lines[] {key, billId, title, date, debtorId, creditorId, amount}, approvedBy[], status (OPEN/CONFIRMED/CANCELLED), cancelledBy, cancelReason, createdAt, updatedAt | Settlement of 2+ people (§7.1). Only members read it (query `memberIds array-contains uid`); each member confirms once; never deleted. |
+| `debtSummaries/{uid}` | counterparties[], lines[], updatedAt | My open debts, shared with the people I have open debts with, so any of us can propose a group settlement (§7.1). |
 | `inbox/{id}` | recipientId, fromId, message, billId, debtKey, createdAt | Index `recipientId ASC, createdAt DESC` (`firestore.indexes.json`). |
 | `users/{uid}/friends/{friendUid}` | addedAt | Friends list (FR22), one-way. Only the owner reads/writes; the friend must be an existing non-guest account; exactly `addedAt`. `watchSnapshot` listens to it and loads each friend's `users` doc. |
 | `recovery/{phone}` | v, nonce, ct, createdAt | Forgot password (FR21). The password sealed with AES-256-GCM under HKDF-SHA256(recovery code, salt = phone); the 16-character code (80 random bits) stays with the user. Public `get` (needed before sign-in), no `list`; only the owner of `phones/{phone}` writes. |
@@ -104,17 +105,17 @@ There is no VAT, service fee or rounding step (removed to keep the app simple; v
 
 `Ledger(bills, statuses)` derives debts (payer = creditor) and per-bill or overall totals (`owedTo`, `owedBy`, `openDebtCount`). There is no group-wide settlement plan any more: each debt is paid to that bill's payer. `PaymentStateMachine` is unchanged; its transitions are also encoded in the rules and applied inside a Firestore transaction so two taps cannot skip a state.
 
-### 7.1 Per-person settlement (`PairSettlement`)
+### 7.1 Settlement: two people or a whole group (`Settlement`, `PairSettlement`)
 
-`Ledger.pairs(me)` groups every open debt by the other person across all bills: `iOwe`, `theyOwe`, `net = theyOwe − iOwe`. The *Khoản nợ* tab shows one row per person with the net amount; `person/[id]` shows the settlement table (the bills each way, the subtraction, the result), one VietQR for `|net|` with a memo naming the bills when it fits in 25 characters (`CB XE CA PHE TRU LAU`, else `CB TT 3 HD <NAME>`), and a button to send the table as text (Zalo, Messenger…).
+`Ledger.pairs(me)` groups every open debt by the other person across all bills (`net = theyOwe − iOwe`); the *Khoản nợ* tab shows one row per person. Settling goes further: debts are netted **across people who never shared a bill**. A owes B (Lẩu, only A and B), B owes C (Xe, only B and C), C owes A (Cà phê, only C and A) → all three cancel out; A owes B and B owes C → A pays C directly.
 
-One transfer, one confirmation. Example: A owes B 150k (Xe) + 45k (Cà phê), B owes A 100k (Lẩu):
+**Discovery.** Nobody can read bills they are not in, so each client publishes its own open debts to `debtSummaries/{uid}` (`AppContext`, whenever the list changes), readable only by the people it has open debts with. `circleDraft(me)` takes my open debts, plus — from the summaries of the people I owe — what they owe others, and — from the people who owe me — what others owe them (`Settlements.circleLines`), then `minTransfers` (greedy, ≤ n−1 transfers). The *Khoản nợ* tab suggests it when it needs fewer transfers than every pair paying each other (`worthIt`).
 
-1. `PAY` (A, the net payer): creates `settlements/{id}` {fromId A, toId B, amount 95k, lines = the three debts with bill title/date, debtKeys}, marks A's debts `MARKED_PAID`, and sends B one inbox message with the explanation.
-2. `CONFIRM` (B): in one transaction the settlement becomes `CONFIRMED` and **all** its debts become `CONFIRMED` — A's debts by B as creditor, B's own debt (the offset) by B as debtor. The rules allow that last write only when the same batch moves a pending settlement created by that debt's creditor (A) to `CONFIRMED` and lists the key (`offsetBy` in `firestore.rules`): A agreed to the offset by creating it, B by confirming receipt.
-3. `DISPUTE` (B): settlement `DISPUTED`, A's debts `DISPUTED`; B's debt is untouched, so the net stays right and A can pay again.
+**One tap per person.** `settlements/{id}` {memberIds, lines (bill title/date/amount, the explanation), debtKeys, transfers, approvedBy, status OPEN/CONFIRMED/CANCELLED}. No debt changes until everybody has confirmed their own part: payer *Tôi đã chuyển*, receiver *Đã nhận đủ*, someone who neither pays nor receives *Đồng ý*. Before confirming, each client checks that every line involving them matches its own ledger and that its transfers equal its net (`verifyFor`), so the plan is correct once all have confirmed. The last confirmer writes `CONFIRMED` on every debt in the same transaction (without reading statuses of bills it is not in). Two-person settlement is the same thing with two members; the payer creating it counts as *Tôi đã chuyển*. Anyone can cancel while open (*Chưa nhận được* = `NOT_RECEIVED`); nothing changes then.
 
-`COLLECT` covers one-way pairs (e.g. a guest paid cash). While a settlement is pending its debts cannot be paid or confirmed one by one, and a second settlement between the same two people is refused. Confirmation fails if a line changed since (bill edited, paid separately). At most 15 bills per settlement (rules allow 20 document reads per request).
+**Rules.** `settlements`: only members read; the creator must be a member and start `OPEN` with `approvedBy` `[]` or `[me]`; an update either appends exactly the caller to `approvedBy` (status becomes `CONFIRMED` iff everyone has) or cancels. `debtStatuses` gets one more branch (`settledBy`): `CONFIRMED` is allowed when the same batch moves a settlement that lists the key from `OPEN` to `CONFIRMED`, and both the debtor and the creditor are members. `debtSummaries/{uid}`: only the owner writes; only listed counterparties read.
+
+While a settlement is open its debts cannot be paid one by one, and its bills cannot be edited or deleted (checked in the repository). Limits: 8 people, 15 bills per settlement (rules read at most 20 documents per request). Members see every line in the table, including debts between two other members.
 
 ## 8. VietQR
 

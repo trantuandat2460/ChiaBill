@@ -8,7 +8,7 @@ import type {
   SettlementRecord,
   UserRecord,
 } from './records';
-import type { SettlementLine } from '@/domain';
+import type { SettlementLine, Transfer } from '@/domain';
 
 type Snap = DocumentSnapshot<DocumentData> | QueryDocumentSnapshot<DocumentData>;
 
@@ -75,6 +75,7 @@ export function inboxFrom(s: Snap): InboxRecord {
     message: str(d.message),
     billId: strOrNull(d.billId),
     debtKey: strOrNull(d.debtKey),
+    settlementId: strOrNull(d.settlementId),
     createdAt: num(d.createdAt),
   };
 }
@@ -95,17 +96,31 @@ function lineFrom(v: unknown): SettlementLine | null {
   };
 }
 
+function transferFrom(v: unknown): Transfer | null {
+  if (typeof v !== 'object' || v == null) return null;
+  const d = v as Record<string, unknown>;
+  const from = str(d.from);
+  const to = str(d.to);
+  return from && to ? { from, to, amount: num(d.amount) } : null;
+}
+
+export function linesFrom(v: unknown): SettlementLine[] {
+  return (Array.isArray(v) ? v : []).map(lineFrom).filter((l): l is SettlementLine => l != null);
+}
+
 export function settlementFrom(s: Snap): SettlementRecord {
   const d = s.data() ?? {};
   return {
     id: s.id,
-    fromId: str(d.fromId),
-    toId: str(d.toId),
+    createdBy: str(d.createdBy),
     memberIds: strArray(d.memberIds),
-    amount: num(d.amount),
+    transfers: (Array.isArray(d.transfers) ? d.transfers : []).map(transferFrom).filter((t): t is Transfer => t != null),
     debtKeys: strArray(d.debtKeys),
-    lines: (Array.isArray(d.lines) ? d.lines : []).map(lineFrom).filter((l): l is SettlementLine => l != null),
-    status: str(d.status, 'MARKED_PAID'),
+    lines: linesFrom(d.lines),
+    approvedBy: strArray(d.approvedBy),
+    status: str(d.status, 'OPEN'),
+    cancelledBy: strOrNull(d.cancelledBy),
+    cancelReason: strOrNull(d.cancelReason),
     createdAt: num(d.createdAt),
     updatedAt: num(d.updatedAt),
   };

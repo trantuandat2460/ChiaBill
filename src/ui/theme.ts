@@ -1,4 +1,4 @@
-import type { DebtStatus, PairState } from '@/domain';
+import type { DebtStatus, MyStep, PairState } from '@/domain';
 
 /** Bảng màu giữ nguyên từ colors.xml của bản Android. */
 export const colors = {
@@ -98,6 +98,42 @@ export function pairStateColors(s: PairState): PillColors {
     case 'DISPUTED':
       return PILL_ERR;
     case 'EVEN':
+      return PILL_NEUTRAL;
+  }
+}
+
+/** Việc của mình trong một lần tất toán (Settlements.myStep). */
+export function settlementStepLabel(s: MyStep): string {
+  switch (s) {
+    case 'TO_PAY':
+      return 'Bạn cần chuyển';
+    case 'TO_CONFIRM':
+      return 'Cần bạn xác nhận';
+    case 'WAITING_PAYMENT':
+      return 'Chờ người chuyển';
+    case 'TO_APPROVE':
+      return 'Cần bạn đồng ý';
+    case 'WAITING':
+      return 'Chờ người khác';
+    case 'DONE':
+      return 'Xong';
+    case 'CANCELLED':
+      return 'Đã huỷ';
+  }
+}
+
+export function settlementStepColors(s: MyStep): PillColors {
+  switch (s) {
+    case 'TO_PAY':
+      return PILL_OWE;
+    case 'TO_CONFIRM':
+    case 'TO_APPROVE':
+      return PILL_WARN;
+    case 'DONE':
+      return PILL_OK;
+    case 'CANCELLED':
+      return PILL_ERR;
+    default:
       return PILL_NEUTRAL;
   }
 }

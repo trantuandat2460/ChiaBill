@@ -1,4 +1,4 @@
-import { Bill, BillSpec, PaymentTarget, type Settlement, parseCategory, parseSettlementStatus } from '@/domain';
+import { Bill, BillSpec, PaymentTarget, type Settlement, parseCancelReason, parseCategory, parseSettlementStatus } from '@/domain';
 import { type BillRecord, type SettlementRecord, type UserRecord, hasPaymentProfile } from './records';
 
 /** Dữ liệu đọc từ DB vẫn được kiểm trước khi thành model miền. Ném lỗi nếu bản ghi hỏng. */
@@ -29,6 +29,18 @@ export function colorIndexFor(id: string): number {
 /** Bản ghi tất toán → miền. Trạng thái lạ → null (bỏ qua). */
 export function toSettlement(r: SettlementRecord): Settlement | null {
   const status = parseSettlementStatus(r.status);
-  if (!status || !r.fromId || !r.toId) return null;
-  return { id: r.id, fromId: r.fromId, toId: r.toId, amount: r.amount, lines: r.lines, status, createdAt: r.createdAt, updatedAt: r.updatedAt };
+  if (!status || r.memberIds.length < 2) return null;
+  return {
+    id: r.id,
+    createdBy: r.createdBy,
+    memberIds: r.memberIds,
+    transfers: r.transfers,
+    lines: r.lines,
+    approvedBy: r.approvedBy,
+    status,
+    cancelledBy: r.cancelledBy,
+    cancelReason: parseCancelReason(r.cancelReason),
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+  };
 }

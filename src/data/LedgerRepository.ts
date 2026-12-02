@@ -1,5 +1,5 @@
 import type { BillSpec, Category, PaymentTarget } from '@/domain';
-import type { Action, PairAction } from '@/domain';
+import type { Action, CancelReason, Draft, SettlementLine } from '@/domain';
 import type { AppSnapshot } from './AppSnapshot';
 import type { UserRecord } from './records';
 
@@ -86,12 +86,29 @@ export interface LedgerRepository {
   applyDebtAction(debtKey: string, action: Action, actorId: string): Promise<void>;
 
   /**
-   * Tất toán gộp mọi khoản còn mở giữa actor và otherId qua mọi hoá đơn (xem PairSettlement):
-   * PAY = mình chuyển số ròng (lập một lần tất toán kèm giải thích); CONFIRM = người nhận đã nhận, mọi khoản
-   * hai chiều xong; DISPUTE = người nhận chưa nhận được; COLLECT = mình không nợ lại gì, xác nhận người kia đã trả.
-   * Người kia nhận một thông báo. Trả số khoản đã đổi trạng thái.
+   * Tất toán (xem domain/ledger/Settlement.ts). with_ = một người: tất toán hai người, actor là người chuyển (hoặc
+   * hai bên bằng nhau) nên lập cũng là xác nhận "Tôi đã chuyển". with_ = null: tất toán chung với mọi người có nợ
+   * qua lại (kể cả qua người thứ ba), actor chưa xác nhận. Mọi người trong lần đó nhận thông báo. Trả id.
    */
-  applyPairAction(otherId: string, action: PairAction, actorId: string): Promise<number>;
+  startSettlement(actorId: string, with_: string | null): Promise<string>;
+
+  /** Kế hoạch tất toán chung từ góc nhìn của actor (chưa lưu), để xem trước. */
+  circleDraft(actorId: string): Promise<{ draft: Draft; names: Record<string, string> }>;
+
+  /**
+   * Actor xác nhận phần của mình (đã chuyển / đã nhận đủ / đồng ý) sau khi kiểm các khoản có mình khớp với sổ.
+   * Người xác nhận cuối đóng mọi khoản (CONFIRMED). Trả true nếu lần này đã xong.
+   */
+  approveSettlement(settlementId: string, actorId: string): Promise<boolean>;
+
+  /** Huỷ lần tất toán đang mở (vd chưa nhận được tiền). Không khoản nào thay đổi. */
+  cancelSettlement(settlementId: string, actorId: string, reason: CancelReason): Promise<void>;
+
+  /** Mình không nợ lại người kia: xác nhận người kia đã trả đủ mọi khoản (vd khách trả tiền mặt). */
+  collectFrom(otherId: string, actorId: string): Promise<number>;
+
+  /** Chia sẻ các khoản còn mở của actor cho những người có nợ qua lại (để họ lập tất toán chung). */
+  publishDebtSummary(actorId: string, lines: readonly SettlementLine[]): Promise<void>;
 
   /** Gửi nhắc (không đổi trạng thái). */
   sendReminder(
@@ -100,5 +117,6 @@ export interface LedgerRepository {
     message: string,
     billId: string | null,
     debtKey: string | null,
+    settlementId?: string | null,
   ): Promise<void>;
 }

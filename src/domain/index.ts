@@ -10,18 +10,28 @@ export { Ledger } from './ledger/Ledger';
 export { PaymentStateMachine, type Action, type Role } from './ledger/PaymentStateMachine';
 export {
   PairSettlement,
-  MAX_SETTLEMENT_BILLS,
-  parseSettlementStatus,
-  type Explanation,
-  type PairAction,
   type PairBalance,
   type PairState,
   type PairStep,
   type Plan,
+} from './ledger/PairSettlement';
+export {
+  Settlements,
+  MAX_SETTLEMENT_BILLS,
+  MAX_SETTLEMENT_MEMBERS,
+  isGuestId,
+  parseCancelReason,
+  parseSettlementStatus,
+  type CancelReason,
+  type Draft,
+  type Explanation,
+  type MyStep,
+  type Role as SettlementRole,
   type Settlement,
   type SettlementLine,
   type SettlementStatus,
-} from './ledger/PairSettlement';
+  type Transfer,
+} from './ledger/Settlement';
 export { Crc16 } from './qr/Crc16';
 export { PaymentTarget } from './qr/PaymentTarget';
 export { BankDirectory } from './qr/BankDirectory';

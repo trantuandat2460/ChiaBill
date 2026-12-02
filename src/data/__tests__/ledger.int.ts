@@ -388,71 +388,92 @@ describe('hoá đơn và khoản nợ', () => {
   });
 });
 
-describe('tất toán gộp theo người', () => {
-  it('một lần chuyển số ròng kèm bảng hoá đơn, người nhận xác nhận một lần là xong cả hai chiều', async () => {
+describe('tất toán', () => {
+  it('hai người: một lần chuyển số ròng kèm bảng hoá đơn, người nhận xác nhận một lần là xong cả hai chiều', async () => {
     const { dat, minh } = await dalat();
     // Đạt trả Lẩu 200k chia 2 → Minh nợ Đạt 100k; Minh trả Xe 300k chia 2 → Đạt nợ Minh 150k
     const a = await newBill(dat, 'Lẩu', equal(dat.id, 200_000, [dat.id, minh.id]), [minh]);
     const b = await newBill(minh, 'Xe', equal(minh.id, 300_000, [minh.id, dat.id]), [dat]);
-    let s = await dat.until((x) => x.ledger().pair(dat.id, minh.id).net === -50_000, 'cặp Đạt-Minh');
+    await dat.until((x) => x.ledger().pair(dat.id, minh.id).net === -50_000, 'cặp Đạt-Minh');
 
-    expect((await errorOf(minh.ledger.applyPairAction(dat.id, 'PAY', minh.id)))?.message).toMatch(/Người kia mới là bên cần trả/);
-    expect(await dat.ledger.applyPairAction(minh.id, 'PAY', dat.id)).toBe(1);
-    const toMinh = await minh.until((x) => x.pendingSettlement(minh.id, dat.id) != null, 'lần tất toán');
-    const pending = toMinh.pendingSettlement(minh.id, dat.id)!;
-    expect([pending.fromId, pending.toId, pending.amount]).toEqual([dat.id, minh.id, 50_000]);
-    expect(pending.lines.map((l) => [l.title, l.amount])).toEqual([['Xe', 150_000], ['Lẩu', 100_000]]);
-    const msg = await minh.until((x) => x.inboxOf(minh.id).some((m) => m.message.includes('tất toán')));
-    expect(msg.inboxOf(minh.id)[0].message).toBe(
+    expect((await errorOf(minh.ledger.startSettlement(minh.id, dat.id)))?.message).toMatch(/Người kia mới là bên cần trả/);
+    const sid = await dat.ledger.startSettlement(dat.id, minh.id);
+    const s1 = await minh.until((x) => x.settlement(sid) != null, 'lần tất toán');
+    const st = s1.settlement(sid)!;
+    expect([st.memberIds, st.transfers, st.approvedBy]).toEqual([[dat.id, minh.id], [{ from: dat.id, to: minh.id, amount: 50_000 }], [dat.id]]);
+    const msg = await minh.until((x) => x.inboxOf(minh.id).some((m) => m.settlementId === sid));
+    expect(msg.inboxOf(minh.id).find((m) => m.settlementId === sid)?.message).toBe(
       'Đạt báo đã chuyển 50.000đ để tất toán 2 hoá đơn: Đạt nợ Minh 150.000đ (Xe) − Minh nợ Đạt 100.000đ (Lẩu) = 50.000đ. Mở để xác nhận.',
     );
-    // Lập lần thứ hai khi lần đầu còn chờ: không được; trả riêng một khoản trong lần đó: không được
-    expect((await errorOf(dat.ledger.applyPairAction(minh.id, 'PAY', dat.id)))?.message).toMatch(/chờ người kia xác nhận/);
-    expect((await errorOf(minh.ledger.applyDebtAction(`${a}:${minh.id}`, 'MARK_PAID', minh.id)))?.message).toMatch(/lần tất toán gộp/);
-    // Đạt không tự xác nhận lần mình lập
-    expect((await errorOf(dat.ledger.applyPairAction(minh.id, 'CONFIRM', dat.id)))?.message).toBe('Không có lần tất toán nào chờ bạn xác nhận.');
+    // Khoản đang trong lần tất toán: không trả riêng, không sửa hoá đơn, không lập lần thứ hai
+    expect((await errorOf(minh.ledger.applyDebtAction(`${a}:${minh.id}`, 'MARK_PAID', minh.id)))?.message).toMatch(/lần tất toán/);
+    expect((await errorOf(dat.ledger.startSettlement(dat.id, minh.id)))?.message).toMatch(/chưa xong/);
+    expect((await errorOf(dat.ledger.approveSettlement(sid, dat.id)))?.message).toBe('Bạn đã xác nhận rồi.');
 
-    expect(await minh.ledger.applyPairAction(dat.id, 'CONFIRM', minh.id)).toBe(2);
-    s = await dat.until((x) => x.ledger().pairs(dat.id).every((p) => p.otherId !== minh.id), 'xong cặp');
+    expect(await minh.ledger.approveSettlement(sid, minh.id)).toBe(true);
+    const s = await dat.until((x) => x.ledger().pairs(dat.id).every((p) => p.otherId !== minh.id), 'xong cặp');
     expect(s.ledger().debt(`${a}:${minh.id}`)?.status).toBe('CONFIRMED');
     expect(s.ledger().debt(`${b}:${dat.id}`)?.status).toBe('CONFIRMED');
-    expect(s.settlementHistory(dat.id, minh.id).map((x) => x.status)).toEqual(['CONFIRMED']);
+    expect(s.settlement(sid)?.status).toBe('CONFIRMED');
   });
 
-  it('chưa nhận được: khoản đã báo chuyển thành DISPUTED, phần bù trừ giữ nguyên', async () => {
+  it('nhiều người không chung hoá đơn: A nợ B, B nợ C, C nợ A → bù trừ hết, mỗi người đồng ý một lần', async () => {
+    const { dat, minh, lan } = await dalat();
+    const a = await newBill(minh, 'Lẩu', equal(minh.id, 200_000, [minh.id, dat.id]), [dat]); // Đạt nợ Minh 100k
+    const b = await newBill(lan, 'Xe', equal(lan.id, 200_000, [lan.id, minh.id]), [minh]); // Minh nợ Lan 100k
+    const c = await newBill(dat, 'Cà phê', equal(dat.id, 200_000, [dat.id, lan.id]), [lan]); // Lan nợ Đạt 100k
+    // Mỗi người chia sẻ khoản mở của mình (app làm tự động khi sổ nợ đổi)
+    for (const d of [dat, minh, lan]) {
+      const snap = await d.until((x) => x.myOpenLines(d.id).length === 2);
+      await d.ledger.publishDebtSummary(d.id, snap.myOpenLines(d.id));
+    }
+    const { draft } = await dat.ledger.circleDraft(dat.id);
+    expect(draft.memberIds.length).toBe(3);
+    expect(draft.transfers).toEqual([]);
+    const sid = await dat.ledger.startSettlement(dat.id, null);
+    expect(await dat.ledger.approveSettlement(sid, dat.id)).toBe(false);
+    expect(await minh.ledger.approveSettlement(sid, minh.id)).toBe(false);
+    expect(await lan.ledger.approveSettlement(sid, lan.id)).toBe(true); // Lan không thuộc hoá đơn Lẩu nhưng đóng được
+    const s = await minh.until((x) => x.ledger().debt(`${a}:${dat.id}`)?.status === 'CONFIRMED');
+    expect(s.ledger().debt(`${b}:${minh.id}`)?.status).toBe('CONFIRMED');
+    const s2 = await lan.until((x) => x.ledger().debt(`${c}:${lan.id}`)?.status === 'CONFIRMED');
+    expect(s2.settlement(sid)?.status).toBe('CONFIRMED');
+  });
+
+  it('chưa nhận được: huỷ, mọi khoản giữ nguyên', async () => {
     const { dat, minh } = await dalat();
     const a = await newBill(dat, 'Lẩu', equal(dat.id, 200_000, [dat.id, minh.id]), [minh]);
     await newBill(minh, 'Xe', equal(minh.id, 300_000, [minh.id, dat.id]), [dat]);
     await dat.until((x) => x.ledger().pair(dat.id, minh.id).net === -50_000);
-    await dat.ledger.applyPairAction(minh.id, 'PAY', dat.id);
-    await minh.until((x) => x.pendingSettlement(minh.id, dat.id) != null);
-    expect(await minh.ledger.applyPairAction(dat.id, 'DISPUTE', minh.id)).toBe(1);
-    const s = await dat.until((x) => x.ledger().pair(dat.id, minh.id).iOwe.every((d) => d.status === 'DISPUTED'));
+    const sid = await dat.ledger.startSettlement(dat.id, minh.id);
+    await minh.until((x) => x.settlement(sid) != null);
+    await minh.ledger.cancelSettlement(sid, minh.id, 'NOT_RECEIVED');
+    const s = await dat.until((x) => x.settlement(sid)?.status === 'CANCELLED');
+    expect(s.settlement(sid)?.cancelReason).toBe('NOT_RECEIVED');
     expect(s.ledger().debt(`${a}:${minh.id}`)?.status).toBe('PENDING');
     expect(s.ledger().pair(dat.id, minh.id).net).toBe(-50_000);
-    expect(s.pendingSettlement(dat.id, minh.id)).toBeNull();
   });
 
-  it('rules: không tự xác nhận bù trừ, không sửa lần tất toán của người khác, người ngoài không đọc được', async () => {
+  it('rules: không tự đóng khoản, không xác nhận thay, người ngoài không đọc được', async () => {
     const { dat, minh, lan } = await dalat();
     const a = await newBill(dat, 'Lẩu', equal(dat.id, 200_000, [dat.id, minh.id]), [minh]);
     await newBill(minh, 'Xe', equal(minh.id, 300_000, [minh.id, dat.id]), [dat]);
     await dat.until((x) => x.ledger().pair(dat.id, minh.id).net === -50_000);
-    // Minh tự xác nhận khoản Minh nợ khi chưa có lần tất toán nào
     const own = { billId: a, debtorId: minh.id, status: 'CONFIRMED', updatedAt: 1, settlementId: 'khong-co' };
     expect((await errorOf(setDoc(doc(minh.db, 'debtStatuses', `${a}:${minh.id}`), own)))?.code).toBe('permission-denied');
-    // Minh lập lần tất toán giả danh Đạt
-    const fake = { fromId: dat.id, toId: minh.id, memberIds: [dat.id, minh.id], amount: 0, debtKeys: [`${a}:${minh.id}`],
-      lines: [{}], status: 'MARKED_PAID', createdAt: 1, updatedAt: 1 };
-    expect((await errorOf(setDoc(doc(minh.db, 'settlements', 'gia'), fake)))?.code).toBe('permission-denied');
-
-    await dat.ledger.applyPairAction(minh.id, 'PAY', dat.id);
-    const sid = (await minh.until((x) => x.pendingSettlement(minh.id, dat.id) != null)).pendingSettlement(minh.id, dat.id)!.id;
+    const sid = await dat.ledger.startSettlement(dat.id, minh.id);
+    await minh.until((x) => x.settlement(sid) != null);
+    // Đạt tự chuyển sang CONFIRMED, thêm người khác vào approvedBy, sửa số tiền: đều bị chặn
     expect((await errorOf(updateDoc(doc(dat.db, 'settlements', sid), { status: 'CONFIRMED', updatedAt: 2 })))?.code).toBe('permission-denied');
-    expect((await errorOf(updateDoc(doc(minh.db, 'settlements', sid), { amount: 1, updatedAt: 2 })))?.code).toBe('permission-denied');
+    expect((await errorOf(updateDoc(doc(dat.db, 'settlements', sid), { approvedBy: [dat.id, minh.id], status: 'CONFIRMED', updatedAt: 2 })))?.code).toBe('permission-denied');
+    expect((await errorOf(updateDoc(doc(minh.db, 'settlements', sid), { transfers: [], updatedAt: 2 })))?.code).toBe('permission-denied');
     expect((await errorOf(getDoc(doc(lan.db, 'settlements', sid))))?.code).toBe('permission-denied');
-    // Lần tất toán còn chờ chưa cho Minh tự xác nhận bù trừ
+    // Lần tất toán còn mở chưa cho đóng khoản
     expect((await errorOf(setDoc(doc(minh.db, 'debtStatuses', `${a}:${minh.id}`), { ...own, settlementId: sid })))?.code).toBe('permission-denied');
+    // debtSummaries: người không có nợ qua lại không đọc được
+    await dat.ledger.publishDebtSummary(dat.id, (await dat.until(() => true)).myOpenLines(dat.id));
+    expect(await errorOf(getDoc(doc(minh.db, 'debtSummaries', dat.id)))).toBeNull();
+    expect((await errorOf(getDoc(doc(lan.db, 'debtSummaries', dat.id))))?.code).toBe('permission-denied');
   });
 });
 

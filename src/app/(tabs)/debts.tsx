@@ -1,20 +1,45 @@
 import { router } from 'expo-router';
+import { useEffect, useState } from 'react';
 import { Text } from 'react-native';
-import { Money, type PairBalance, PairSettlement } from '@/domain';
+import { type Draft, Money, type PairBalance, PairSettlement, type Settlement, Settlements } from '@/domain';
 import { useLedger } from '@/state/AppContext';
 import type { AppSnapshot } from '@/data/AppSnapshot';
 import { Card, Label, Loading, Muted, type RowData, Rows, Screen } from '@/ui/components';
-import { colors, pairStateColors, pairStateLabel } from '@/ui/theme';
+import { PILL_OK, colors, pairStateColors, pairStateLabel, settlementStepColors, settlementStepLabel } from '@/ui/theme';
 
 /**
  * Tab Khoản nợ: mỗi người một dòng, gộp mọi hoá đơn và bù trừ hai chiều.
  * Vd Bình nợ bạn 100.000đ (Lẩu) và bạn nợ Bình 150.000đ (Xe, Cà phê) → "Trả Bình 50.000đ".
  * Chạm một người để xem bảng tất toán, quét một QR cho số ròng; người nhận xác nhận một lần là xong.
+ * Trên cùng: các lần tất toán đang chờ, và gợi ý tất toán chung khi gộp với người thứ ba (kể cả không chung
+ * hoá đơn, vd A nợ B, B nợ C, C nợ A) giúp giảm số lần chuyển.
  */
 export default function Debts() {
   const app = useLedger();
+  const [circle, setCircle] = useState<{ draft: Draft; names: Record<string, string> } | null>(null);
+  // Tính lại gợi ý khi các khoản mở của mình hoặc các lần tất toán đổi.
+  const key = app
+    ? `${app.userId}|${app.snapshot.myOpenLines(app.userId).map((l) => l.key).join(',')}|${app.snapshot.openSettlements().map((x) => x.id).join(',')}`
+    : '';
+  useEffect(() => {
+    if (!app || !key) return;
+    let live = true;
+    const t = setTimeout(() => {
+      app.repo
+        .circleDraft(app.userId)
+        .then((c) => live && setCircle(c))
+        .catch(() => live && setCircle(null));
+    }, 800);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
   if (!app) return <Loading />;
   const { snapshot: s, userId: me } = app;
+  const openNow = s.openSettlements();
+  const suggest = circle && Settlements.worthIt(circle.draft) ? circle : null;
   const pairs = s.ledger().pairs(me);
   const pay = pairs.filter((p) => p.net < 0);
   const collect = pairs.filter((p) => p.net > 0);
@@ -24,6 +49,29 @@ export default function Debts() {
 
   return (
     <Screen>
+      {openNow.length > 0 && (
+        <>
+          <Label>Đang tất toán</Label>
+          <Rows rows={openNow.map((x) => settlementRow(s, me, x))} />
+        </>
+      )}
+      {suggest && (
+        <Rows
+          rows={[
+            {
+              key: 'circle',
+              title: `Tất toán chung với ${suggest.draft.memberIds.filter((x) => x !== me).map((x) => suggest.names[x] ?? s.name(x)).join(', ')}`,
+              subtitle:
+                `Gộp ${suggest.draft.lines.length} khoản, cả nhóm chỉ cần ${suggest.draft.transfers.length} lần chuyển thay vì ` +
+                `${Settlements.pairwiseTransferCount(suggest.draft.lines)}: ${Settlements.partSentence(suggest.draft, me, (x) => suggest.names[x] ?? s.name(x))}.`,
+              multiline: true,
+              pill: 'Gợi ý',
+              pillColors: PILL_OK,
+              onPress: () => router.push('/settlement/new'),
+            },
+          ]}
+        />
+      )}
       {merged > 0 && (
         <Card style={{ backgroundColor: colors.okBg }}>
           <Text style={{ color: colors.okFg }}>
@@ -66,5 +114,19 @@ function row(s: AppSnapshot, me: string, p: PairBalance): RowData {
     pill: pairStateLabel(st),
     pillColors: pairStateColors(st),
     onPress: () => router.push({ pathname: '/person/[id]', params: { id: p.otherId } }),
+  };
+}
+
+function settlementRow(s: AppSnapshot, me: string, x: Settlement): RowData {
+  const others = x.memberIds.filter((id) => id !== me).map((id) => s.name(id));
+  const step = Settlements.myStep(x, me);
+  return {
+    key: x.id,
+    title: x.memberIds.length === 2 ? `Tất toán với ${others[0]}` : `Tất toán chung với ${others.join(', ')}`,
+    subtitle: `${Settlements.partSentence(x, me, (id) => s.name(id))} · ${x.approvedBy.length}/${x.memberIds.length} người đã xác nhận`,
+    multiline: true,
+    pill: settlementStepLabel(step),
+    pillColors: settlementStepColors(step),
+    onPress: () => router.push({ pathname: '/settlement/[id]', params: { id: x.id } }),
   };
 }

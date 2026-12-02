@@ -8,6 +8,7 @@ import {
   BankDirectory,
   Money,
   PaymentStateMachine,
+  Settlements,
   TransferContent,
   VietQrCodec,
   isOpen,
@@ -92,9 +93,10 @@ export default function DebtDetail() {
 
   let note: { text: string; c: { bg: string; fg: string } } | null = null;
   if (locked && st !== 'CONFIRMED') {
-    const from = locked.fromId === me ? 'Bạn' : s.name(locked.fromId);
-    const to = locked.toId === me ? 'bạn' : s.name(locked.toId);
-    note = { text: `Khoản này nằm trong lần tất toán gộp: ${from} báo đã chuyển ${Money.format(locked.amount)} cho ${to}, đang chờ xác nhận. Xử lý ở màn tất toán.`, c: PILL_WARN };
+    note = {
+      text: `Khoản này nằm trong một lần tất toán ${locked.memberIds.length === 2 ? '' : `chung ${locked.memberIds.length} người `}đang chờ xác nhận (mã ${Settlements.settlementCode(locked.id)}). Xử lý ở màn tất toán.`,
+      c: PILL_WARN,
+    };
   } else if (st === 'CONFIRMED') note = { text: `${creditor} đã xác nhận nhận tiền. Khoản này đã xong.`, c: PILL_OK };
   else if (st === 'MARKED_PAID' && role === 'DEBTOR') note = { text: `Đang chờ ${creditor} xác nhận đã nhận tiền.`, c: PILL_WARN };
   else if (st === 'DISPUTED' && role === 'DEBTOR') {
@@ -202,7 +204,10 @@ export default function DebtDetail() {
         </View>
       )}
 
-      {role !== 'OTHER' && isOpen(st) && (
+      {locked && st !== 'CONFIRMED' && (
+        <Button title="Mở lần tất toán" onPress={() => router.push({ pathname: '/settlement/[id]', params: { id: locked.id } })} />
+      )}
+      {!locked && role !== 'OTHER' && isOpen(st) && (
         <Button
           kind="outline"
           title={`Tất toán gộp với ${role === 'DEBTOR' ? creditor : debtor}`}

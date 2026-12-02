@@ -1,4 +1,4 @@
-import { Bill, BillSpec, type DebtStatus, Ledger, PairSettlement, type Settlement } from '@/domain';
+import { Bill, BillSpec, type DebtStatus, Ledger, PairSettlement, type Settlement, Settlements } from '@/domain';
 
 // Đạt trả Lẩu 400k chia 4 (Đạt, Bình, Chi, Lan) → Bình, Chi, Lan nợ Đạt 100k.
 // Bình trả Xe 240k chia 2 (Bình, Đạt) → Đạt nợ Bình 120k.
@@ -16,41 +16,30 @@ const info = (id: string) => {
 const ledger = (st: Record<string, DebtStatus> = {}) => new Ledger(bills, new Map(Object.entries(st)));
 const names: Record<string, string> = { dat: 'Đạt', binh: 'Bình', chi: 'Chi', lan: 'Lan' };
 const name = (id: string) => names[id];
-const steps = (plan: ReturnType<typeof PairSettlement.planConfirm>) =>
-  'error' in plan ? plan.error : plan.steps.map((x) => [x.key, x.to]);
 
-/** Lần tất toán Đạt lập khi trả Bình. */
-function datPaysBinh(st: Record<string, DebtStatus> = {}): Settlement {
-  const p = ledger(st).pair('dat', 'binh');
-  return {
-    id: 's1', fromId: 'dat', toId: 'binh', amount: -p.net, status: 'MARKED_PAID', createdAt: 1, updatedAt: 1,
-    lines: PairSettlement.linesOf(p, info),
-  };
-}
+const saved = (d: ReturnType<typeof PairSettlement.pairDraft>, extra: Partial<Settlement> = {}): Settlement => ({
+  ...d, id: 's1abcd', createdBy: d.memberIds[0], approvedBy: [], status: 'OPEN', cancelledBy: null, cancelReason: null,
+  createdAt: 1, updatedAt: 1, ...extra,
+});
 
-describe('tất toán gộp theo người', () => {
+describe('tất toán hai người', () => {
   it('bù trừ hai chiều qua nhiều hoá đơn', () => {
     const p = ledger().pair('dat', 'binh');
-    expect(p.theyOweTotal).toBe(100_000);
-    expect(p.iOweTotal).toBe(150_000);
-    expect(p.net).toBe(-50_000); // Đạt chuyển Bình 50k thay vì chuyển qua lại 150k và 100k
+    expect([p.theyOweTotal, p.iOweTotal, p.net]).toEqual([100_000, 150_000, -50_000]);
     expect(ledger().pair('binh', 'dat').net).toBe(50_000);
   });
 
   it('pairs(): mỗi người một dòng, số ròng lớn trước, chỉ tính khoản chưa xong', () => {
     const l = ledger({ 'lau:lan': 'CONFIRMED' });
     expect(l.pairs('dat').map((p) => [p.otherId, p.net])).toEqual([['chi', 100_000], ['binh', -50_000]]);
-    expect(l.pairs('chi').map((p) => [p.otherId, p.net])).toEqual([['dat', -100_000], ['binh', -30_000]]);
     expect(l.pair('dat', 'lan').net).toBe(0);
   });
 
-  it('bảng tất toán: hoá đơn hai chiều và phép trừ', () => {
-    const s = datPaysBinh();
-    expect(s.lines.map((l) => [l.title, l.debtorId, l.amount])).toEqual([
-      ['Xe', 'dat', 120_000], ['Cà phê', 'dat', 30_000], ['Lẩu', 'binh', 100_000],
-    ]);
-    const ex = PairSettlement.explain(s, name);
-    expect([ex.fromTotal, ex.toTotal, ex.amount, ex.billCount]).toEqual([150_000, 100_000, 50_000, 3]);
+  it('một lần chuyển số ròng, bảng tất toán và nội dung chuyển khoản', () => {
+    const d = PairSettlement.pairDraft('dat', ledger().pair('dat', 'binh'), info);
+    expect(d.memberIds).toEqual(['dat', 'binh']);
+    expect(d.transfers).toEqual([{ from: 'dat', to: 'binh', amount: 50_000 }]);
+    const ex = Settlements.explain(d, name);
     expect(ex.text).toBe([
       'Tất toán giữa Đạt và Bình',
       'Đạt nợ Bình 150.000đ:',
@@ -62,90 +51,136 @@ describe('tất toán gộp theo người', () => {
       '→ Đạt chuyển Bình 50.000đ là xong cả 3 hoá đơn.',
     ].join('\n'));
     expect(ex.summary).toBe('Đạt nợ Bình 150.000đ (Xe, Cà phê) − Bình nợ Đạt 100.000đ (Lẩu) = 50.000đ');
-    expect(PairSettlement.transferMemo(s, 'Đạt')).toBe('CB XE CA PHE TRU LAU');
+    expect(Settlements.transferMemo(d, d.transfers[0], 'Đạt', 's1')).toBe('CB XE CA PHE TRU LAU');
+    const long = { ...d, lines: d.lines.map((l) => ({ ...l, title: 'Tiệc sinh nhật ' + l.title })) };
+    expect(Settlements.transferMemo(long, d.transfers[0], 'Đạt Trần', 's1')).toBe('CB TT 3 HD DAT TRAN');
   });
 
-  it('nội dung chuyển khoản quá 25 ký tự thì rút gọn', () => {
-    const s = { ...datPaysBinh(), lines: datPaysBinh().lines.map((l) => ({ ...l, title: 'Tiệc sinh nhật ' + l.title })) };
-    expect(PairSettlement.transferMemo(s, 'Đạt Trần')).toBe('CB TT 3 HD DAT TRAN');
-  });
-
-  it('một lần chuyển, người nhận xác nhận một lần là xong cả hai chiều', () => {
-    // 1. Đạt báo đã chuyển 50k: chỉ khoản của Đạt → MARKED_PAID; khoản Bình nợ nằm trong bảng, chưa đổi
-    const pay = PairSettlement.planPay(ledger().pair('dat', 'binh'), 'dat');
-    expect(steps(pay)).toEqual([['xe:dat', 'MARKED_PAID'], ['cafe:dat', 'MARKED_PAID']]);
-    expect('amount' in pay && pay.amount).toBe(50_000);
-    const st: Record<string, DebtStatus> = { 'xe:dat': 'MARKED_PAID', 'cafe:dat': 'MARKED_PAID' };
-    const s = datPaysBinh();
-    expect(PairSettlement.pairState(ledger(st).pair('dat', 'binh'), 'dat', s)).toBe('WAITING');
-    expect(PairSettlement.pairState(ledger(st).pair('binh', 'dat'), 'binh', s)).toBe('TO_CONFIRM');
-
-    // 2. Bình xác nhận: mọi khoản của cả hai chiều → CONFIRMED, không còn bước nào cho Đạt
-    const l = ledger(st);
-    const ok = PairSettlement.planConfirm(s, 'binh', (k) => l.debt(k));
-    expect(steps(ok)).toEqual([['xe:dat', 'CONFIRMED'], ['cafe:dat', 'CONFIRMED'], ['lau:binh', 'CONFIRMED']]);
-    const done = ledger({ 'xe:dat': 'CONFIRMED', 'cafe:dat': 'CONFIRMED', 'lau:binh': 'CONFIRMED' });
-    expect(done.pairs('dat').some((p) => p.otherId === 'binh')).toBe(false);
-
-    // Đạt không tự xác nhận được lần mình lập
-    expect(steps(PairSettlement.planConfirm(s, 'dat', (k) => l.debt(k)))).toBe('Chỉ người nhận tiền xác nhận được.');
-  });
-
-  it('chưa nhận được: chỉ khoản người trả đã báo chuyển → DISPUTED, phần bù trừ giữ nguyên; trả lại được', () => {
-    const st: Record<string, DebtStatus> = { 'xe:dat': 'MARKED_PAID', 'cafe:dat': 'MARKED_PAID' };
-    const l = ledger(st);
-    expect(steps(PairSettlement.planDispute(datPaysBinh(), 'binh', (k) => l.debt(k)))).toEqual([
-      ['xe:dat', 'DISPUTED'], ['cafe:dat', 'DISPUTED'],
-    ]);
-    const after = ledger({ 'xe:dat': 'DISPUTED', 'cafe:dat': 'DISPUTED' }).pair('dat', 'binh');
-    expect(after.net).toBe(-50_000); // số ròng không đổi vì phần bù trừ chưa bị đụng
-    expect(PairSettlement.pairState(after, 'dat')).toBe('DISPUTED');
-    expect(steps(PairSettlement.planPay(after, 'dat'))).toEqual([['xe:dat', 'MARKED_PAID'], ['cafe:dat', 'MARKED_PAID']]);
-  });
-
-  it('khoản đổi sau khi lập (sửa hoá đơn, trả riêng) thì không xác nhận gộp được', () => {
-    const s = datPaysBinh();
-    const st: Record<string, DebtStatus> = { 'xe:dat': 'MARKED_PAID', 'cafe:dat': 'MARKED_PAID', 'lau:binh': 'MARKED_PAID' };
-    const l = ledger(st);
-    expect(steps(PairSettlement.planConfirm(s, 'binh', (k) => l.debt(k)))).toMatch(/Khoản “Lẩu” đã thay đổi/);
-    const edited = { ...s, lines: s.lines.map((x) => (x.key === 'xe:dat' ? { ...x, amount: 1 } : x)) };
-    const l2 = ledger({ 'xe:dat': 'MARKED_PAID', 'cafe:dat': 'MARKED_PAID' });
-    expect(steps(PairSettlement.planConfirm(edited, 'binh', (k) => l2.debt(k)))).toMatch(/Khoản “Xe” đã thay đổi/);
-  });
-
-  it('không lập được khi mình là bên được trả, hoặc người kia đã báo trả riêng', () => {
-    expect(steps(PairSettlement.planPay(ledger().pair('binh', 'dat'), 'binh'))).toMatch(/Người kia mới là bên cần trả/);
-    expect(steps(PairSettlement.planPay(ledger({ 'lau:binh': 'MARKED_PAID' }).pair('dat', 'binh'), 'dat'))).toMatch(/báo trả riêng/);
+  it('mỗi bên một lần bấm: Đạt "Tôi đã chuyển", Bình "Đã nhận đủ"', () => {
+    const d = PairSettlement.pairDraft('dat', ledger().pair('dat', 'binh'), info);
+    const s = saved(d, { approvedBy: ['dat'] });
+    expect(Settlements.myStep(saved(d), 'dat')).toBe('TO_PAY');
+    expect(Settlements.myStep(saved(d), 'binh')).toBe('WAITING_PAYMENT');
+    expect(Settlements.myStep(s, 'dat')).toBe('WAITING');
+    expect(Settlements.myStep(s, 'binh')).toBe('TO_CONFIRM');
+    expect(PairSettlement.pairState(ledger().pair('dat', 'binh'), 'dat', s)).toBe('WAITING');
+    expect(PairSettlement.pairState(ledger().pair('binh', 'dat'), 'binh', s)).toBe('TO_CONFIRM');
+    expect(Settlements.verifyFor(s, 'binh', (k) => ledger().debt(k))).toBeNull();
   });
 
   it('chỉ một chiều (vd khách): bên được trả ghi nhận đã nhận đủ', () => {
-    expect(steps(PairSettlement.planCollect(ledger().pair('dat', 'lan')))).toEqual([['lau:lan', 'CONFIRMED']]);
-    expect(steps(PairSettlement.planCollect(ledger().pair('binh', 'dat')))).toMatch(/nợ qua lại/);
+    expect(PairSettlement.planCollect(ledger().pair('dat', 'lan'))).toEqual({
+      steps: [{ key: 'lau:lan', billId: 'lau', debtorId: 'lan', from: 'PENDING', to: 'CONFIRMED' }],
+    });
+    expect('error' in PairSettlement.planCollect(ledger().pair('binh', 'dat'))).toBe(true);
   });
 
-  it('nợ nhau bằng nhau: EVEN, bù trừ hết với số tiền 0', () => {
-    const eq = [
-      new Bill('a', 'A', 1, 'x', new BillSpec({ payerId: 'x', subtotal: 100, participants: ['x', 'y'] })),
-      new Bill('b', 'B', 2, 'y', new BillSpec({ payerId: 'y', subtotal: 100, participants: ['x', 'y'] })),
-    ];
-    const l = new Ledger(eq, new Map());
-    const p = l.pair('x', 'y');
-    expect(PairSettlement.pairState(p, 'x')).toBe('EVEN');
-    const pay = PairSettlement.planPay(p, 'x');
-    expect('amount' in pay && pay.amount).toBe(0);
-    const s: Settlement = {
-      id: 'e', fromId: 'x', toId: 'y', amount: 0, status: 'MARKED_PAID', createdAt: 1, updatedAt: 1,
-      lines: PairSettlement.linesOf(p, (id) => ({ title: id, date: 0 })),
-    };
-    const l2 = new Ledger(eq, new Map([['b:x', 'MARKED_PAID' as DebtStatus]]));
-    expect(steps(PairSettlement.planConfirm(s, 'y', (k) => l2.debt(k)))).toEqual([['b:x', 'CONFIRMED'], ['a:y', 'CONFIRMED']]);
-    expect(PairSettlement.explain(s, (id) => id.toUpperCase()).text.endsWith('không cần chuyển tiền; xong cả 2 hoá đơn.')).toBe(true);
-  });
-
-  it('pairTotals và pendingBetween', () => {
+  it('pairTotals', () => {
     expect(PairSettlement.pairTotals(ledger().pairs('dat'))).toEqual({ toPay: 50_000, toCollect: 200_000 });
-    const s = datPaysBinh();
-    expect(PairSettlement.pendingBetween([s], 'binh', 'dat')?.id).toBe('s1');
-    expect(PairSettlement.pendingBetween([{ ...s, status: 'CONFIRMED' }], 'binh', 'dat')).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------- nhiều người, không chung hoá đơn
+
+const line = (key: string, debtorId: string, creditorId: string, amount: number, title = key) => ({
+  key: `${key}:${debtorId}`, billId: key, title, date: D1, debtorId, creditorId, amount,
+});
+// A nợ B 100k (Lẩu, chỉ A và B), B nợ C 100k (Xe, chỉ B và C), C nợ A 100k (Cà phê, chỉ C và A).
+const ab = line('lau', 'A', 'B', 100_000, 'Lẩu');
+const bc = line('xe', 'B', 'C', 100_000, 'Xe');
+const ca = line('cafe', 'C', 'A', 100_000, 'Cà phê');
+const N = (id: string) => ({ A: 'An', B: 'Bình', C: 'Chi', D: 'Dũng' })[id] ?? id;
+
+describe('tất toán chung nhiều người', () => {
+  it('vòng A→B→C→A: bù trừ hết, không ai chuyển tiền; ai lập cũng ra cùng một kế hoạch', () => {
+    const shared = new Map([['A', [ab, ca]], ['B', [ab, bc]], ['C', [bc, ca]]]);
+    for (const me of ['A', 'B', 'C']) {
+      const lines = Settlements.circleLines(me, shared.get(me)!, shared);
+      expect(lines.map((l) => l.key).sort()).toEqual([ab.key, bc.key, ca.key].sort());
+      const d = Settlements.draftOf(lines, me);
+      expect(d.transfers).toEqual([]);
+      expect(Settlements.worthIt(d)).toBe(true); // 0 lần chuyển thay vì 3
+    }
+    const d = Settlements.draftOf([ab, bc, ca], 'A');
+    expect(Settlements.partSentence(d, 'B', N)).toBe('bạn không cần chuyển gì, chỉ cần bấm Đồng ý');
+    expect(Settlements.explain(d, N).text).toBe([
+      'Tất toán chung giữa An, Bình, Chi (3 hoá đơn)',
+      'Các khoản:',
+      '- Chi nợ An 100.000đ · Cà phê (01/12)',
+      '- An nợ Bình 100.000đ · Lẩu (01/12)',
+      '- Bình nợ Chi 100.000đ · Xe (01/12)',
+      'Sau khi bù trừ:',
+      '- An: không nợ ai',
+      '- Bình: không nợ ai',
+      '- Chi: không nợ ai',
+      'Cần chuyển:',
+      '- Không ai cần chuyển tiền.',
+      '→ Xong cả 3 hoá đơn khi mọi người bấm xác nhận.',
+    ].join('\n'));
+  });
+
+  it('chuỗi A→B→C: A chuyển thẳng cho C, B không chuyển gì (A và C không chung hoá đơn)', () => {
+    const shared = new Map([['A', [ab]], ['B', [ab, bc]], ['C', [bc]]]);
+    for (const me of ['A', 'B', 'C']) {
+      const d = Settlements.draftOf(Settlements.circleLines(me, shared.get(me)!, shared), me);
+      expect(d.transfers).toEqual([{ from: 'A', to: 'C', amount: 100_000 }]);
+      expect(Settlements.worthIt(d)).toBe(true);
+    }
+  });
+
+  it('số lệch: A nợ B 150k, B nợ C 100k → A chuyển C 100k và B 50k', () => {
+    const ab150 = { ...ab, amount: 150_000 };
+    const d = Settlements.draftOf([ab150, bc], 'A');
+    expect(d.transfers).toEqual([{ from: 'A', to: 'C', amount: 100_000 }, { from: 'A', to: 'B', amount: 50_000 }]);
+    expect(Settlements.worthIt(d)).toBe(false); // vẫn 2 lần chuyển như từng cặp tự trả
+    expect(Settlements.partSentence(d, 'A', N)).toBe('bạn cần chuyển Chi 100.000đ, Bình 50.000đ');
+    expect(Settlements.partSentence(d, 'C', N)).toBe('bạn sẽ nhận từ An 100.000đ');
+  });
+
+  it('bỏ qua khoản với khách và khoản không có chủ summary', () => {
+    const g = line('bia', 'guest-x', 'A', 50_000);
+    const fake = line('fake', 'C', 'D', 1); // B khai khoản không có B: bỏ
+    const lines = Settlements.circleLines('A', [ab, g], new Map([['B', [ab, bc, fake]]]));
+    expect(lines.map((l) => l.key)).toEqual([ab.key, bc.key]);
+  });
+
+  it('mỗi người kiểm phần của mình trước khi xác nhận', () => {
+    const d = Settlements.draftOf([ab, bc], 'A');
+    const mine = (st: Record<string, Partial<{ amount: number; status: DebtStatus }>>) => (k: string) => {
+      const l = [ab, bc].find((x) => x.key === k);
+      if (!l || st[k] === null) return undefined;
+      return { key: l.key, billId: l.billId, debtorId: l.debtorId, creditorId: l.creditorId, amount: st[k]?.amount ?? l.amount, status: st[k]?.status ?? 'PENDING' };
+    };
+    expect(Settlements.verifyFor(d, 'B', mine({}))).toBeNull();
+    expect(Settlements.verifyFor(d, 'C', mine({ [bc.key]: { amount: 1 } }))).toMatch(/Khoản “Xe” không còn khớp/);
+    expect(Settlements.verifyFor(d, 'A', mine({ [ab.key]: { status: 'CONFIRMED' } }))).toMatch(/Khoản “Lẩu” đã xong/);
+    // Người lập sửa số chuyển cho có lợi: người bị thiệt thấy ngay
+    const cheat = { ...d, transfers: [{ from: 'A', to: 'C', amount: 50_000 }, { from: 'B', to: 'C', amount: 50_000 }] };
+    expect(Settlements.verifyFor(cheat, 'B', mine({}))).toMatch(/không khớp với các khoản của bạn/);
+    expect(Settlements.verifyFor(d, 'D', mine({}))).toBe('Bạn không ở trong lần tất toán này.');
+  });
+
+  it('việc của từng người theo thứ tự bấm', () => {
+    const s: Settlement = { ...Settlements.draftOf([ab, bc], 'B'), id: 'x9Qz', createdBy: 'B', approvedBy: [], status: 'OPEN',
+      cancelledBy: null, cancelReason: null, createdAt: 1, updatedAt: 1 };
+    expect(['A', 'B', 'C'].map((id) => Settlements.myStep(s, id))).toEqual(['TO_PAY', 'TO_APPROVE', 'WAITING_PAYMENT']);
+    const paid = { ...s, approvedBy: ['A'] };
+    expect(['A', 'B', 'C'].map((id) => Settlements.myStep(paid, id))).toEqual(['WAITING', 'TO_APPROVE', 'TO_CONFIRM']);
+    expect(Settlements.myStep({ ...s, status: 'CONFIRMED' }, 'A')).toBe('DONE');
+    expect(Settlements.transferMemo(s, s.transfers[0], 'An', s.id)).toBe('CB TT X9QZ AN');
+    expect(Settlements.openBetween([s], 'C', 'A')).toBeNull(); // A và C không có khoản chung
+    expect(Settlements.openBetween([s], 'C', 'B')?.id).toBe('x9Qz');
+  });
+
+  it('minTransfers: tối đa n − 1 lần, tổng đúng', () => {
+    const nets = new Map([['a', -70], ['b', -30], ['c', 40], ['d', 60]]);
+    const t = Settlements.minTransfers(nets);
+    expect(t.length).toBeLessThanOrEqual(3);
+    const flow = new Map<string, number>();
+    for (const x of t) {
+      flow.set(x.from, (flow.get(x.from) ?? 0) - x.amount);
+      flow.set(x.to, (flow.get(x.to) ?? 0) + x.amount);
+    }
+    expect(flow).toEqual(nets);
   });
 });

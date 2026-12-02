@@ -109,7 +109,9 @@ npx expo start
 
 Register two accounts (two devices, or sign out/in). Account A: *Thêm hoá đơn* → enter the total → search B by exact phone number → *Thêm* → *Lưu hoá đơn*. B sees it in *Hoá đơn* and in *Khoản nợ* and gets a notification. B pays by scanning the QR (A must first set a receiving account in *Tôi → Khai QR nhận tiền*), taps *Tôi đã chuyển*; A taps *Đã nhận tiền*.
 
-When two people owe each other across several bills, *Khoản nợ* shows one row per person with the netted amount. Open the row to see the settlement table (which bills each way and the subtraction): the person who owes scans one QR for the difference and taps *Tôi đã chuyển*; the other gets the table in a notification and taps *Đã nhận* once, which closes every bill between them in both directions.
+When two people owe each other across several bills, *Khoản nợ* shows one row per person with the netted amount. Open the row to see the settlement table (which bills each way and the subtraction): the person who owes scans one QR for the difference and taps *Tôi đã chuyển*; the other taps *Đã nhận đủ* once, which closes every bill between them in both directions.
+
+Debts are also netted across people who never shared a bill: if An owes Bình, Bình owes Chi and Chi owes An, *Khoản nợ* suggests a *Tất toán chung* where nobody transfers anything; if An owes Bình and Bình owes Chi, An pays Chi directly. Everyone in it gets the table and taps once (paid / received / agree); the last tap closes every bill. To make this possible each phone shares its open debts with the people it has open debts with (`debtSummaries`).
 
 ## Build an Android APK
 

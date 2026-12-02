@@ -111,6 +111,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => sub.remove();
   }, [retry]);
 
+  // Chia sẻ các khoản còn mở của mình cho người có nợ qua lại (debtSummaries), để ai trong số họ cũng lập được
+  // tất toán chung qua người thứ ba. Chỉ ghi khi danh sách đổi; lỗi thì thử lại ở lần đổi sau.
+  const published = useRef<string | null>(null);
+  useEffect(() => {
+    if (!userId || !snapshot) return;
+    const lines = snapshot.myOpenLines(userId);
+    const key = `${userId}|${JSON.stringify(lines)}`;
+    if (published.current === key) return;
+    published.current = key;
+    ledgerRepository.publishDebtSummary(userId, lines).catch((e) => {
+      published.current = null;
+      if (__DEV__) console.warn('[debtSummary]', (e as Error).message);
+    });
+  }, [userId, snapshot]);
+
   const waiting = userId != null && snapshot == null;
   useEffect(() => {
     setSlow(false);

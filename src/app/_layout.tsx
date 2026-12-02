@@ -27,7 +27,9 @@ function Gate() {
     setupNotifications().catch(() => undefined);
     // Bấm thông báo: mở đúng khoản nợ / hoá đơn.
     return onNotificationTap((d) => {
-      if (d.debtKey)
+      if (d.settlementId)
+        router.push({ pathname: "/settlement/[id]", params: { id: d.settlementId } });
+      else if (d.debtKey)
         router.push({ pathname: "/debt/[key]", params: { key: d.debtKey } });
       else if (d.billId)
         router.push({ pathname: "/bill/[id]", params: { id: d.billId } });
@@ -68,6 +70,8 @@ function Gate() {
           <Stack.Screen name="bill/edit" options={{ title: "Hoá đơn" }} />
           <Stack.Screen name="debt/[key]" options={{ title: "Khoản nợ" }} />
           <Stack.Screen name="person/[id]" options={{ title: "Tất toán" }} />
+          <Stack.Screen name="settlement/[id]" options={{ title: "Tất toán" }} />
+          <Stack.Screen name="settlement/new" options={{ title: "Tất toán chung" }} />
           <Stack.Screen name="qr-setup" options={{ title: "QR nhận tiền" }} />
         </Stack.Protected>
       </Stack>

@@ -1,4 +1,4 @@
-import type { SettlementLine } from '@/domain';
+import type { SettlementLine, Transfer } from '@/domain';
 
 /**
  * Hình dạng tài liệu Firestore. Tiền là số nguyên VND; thời gian là epoch ms (giống bản Room cũ).
@@ -11,7 +11,8 @@ import type { SettlementLine } from '@/domain';
  *   inbox/{id}                  thông báo gửi tới một tài khoản
  *   users/{uid}/friends/{fid}   { addedAt }: danh bạ riêng của uid (một chiều, chỉ chủ đọc/ghi)
  *   recovery/{phone}            mật khẩu khoá bằng mã khôi phục (xem recoveryCrypto.ts)
- *   settlements/{id}            một lần tất toán gộp giữa hai người (xem PairSettlement)
+ *   settlements/{id}            một lần tất toán (hai hoặc nhiều người, xem domain/ledger/Settlement.ts)
+ *   debtSummaries/{uid}         các khoản còn mở của uid, cho người có nợ qua lại với uid đọc
  */
 
 export interface UserRecord {
@@ -72,24 +73,40 @@ export interface InboxRecord {
   message: string;
   billId: string | null;
   debtKey: string | null;
+  /** Thông báo về một lần tất toán: chạm để mở settlement/[id]. */
+  settlementId: string | null;
   createdAt: number;
 }
 
 /**
- * Lần tất toán gộp: fromId chuyển amount cho toId để trả hết các khoản hai chiều trong lines.
- * debtKeys = khoá của lines (rules dùng để cho người nhận xác nhận cả phần bù trừ). memberIds = [fromId, toId].
+ * Lần tất toán (hai người hoặc nhiều người): các khoản trong lines được trả bằng các lần chuyển trong transfers.
+ * debtKeys = khoá của lines (rules dùng để biết khoản nào được đóng). Không khoản nào đổi trạng thái cho tới khi
+ * mọi người trong memberIds đã xác nhận (approvedBy); người xác nhận cuối đóng hết trong cùng một lần ghi.
  */
 export interface SettlementRecord {
   id: string;
-  fromId: string;
-  toId: string;
+  createdBy: string;
   memberIds: string[];
-  amount: number;
+  transfers: Transfer[];
   debtKeys: string[];
   lines: SettlementLine[];
-  /** MARKED_PAID (chờ người nhận) | CONFIRMED | DISPUTED */
+  approvedBy: string[];
+  /** OPEN | CONFIRMED | CANCELLED */
   status: string;
+  cancelledBy: string | null;
+  /** CANCELLED | NOT_RECEIVED */
+  cancelReason: string | null;
   createdAt: number;
+  updatedAt: number;
+}
+
+/**
+ * Các khoản còn mở của uid, chia sẻ cho những người uid có nợ qua lại (counterparties) để họ lập được tất toán
+ * chung kể cả khi không chung hoá đơn với người thứ ba. Chỉ uid ghi; app tự cập nhật khi sổ nợ đổi.
+ */
+export interface DebtSummaryRecord {
+  counterparties: string[];
+  lines: SettlementLine[];
   updatedAt: number;
 }
 

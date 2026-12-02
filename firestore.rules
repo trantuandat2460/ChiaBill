@@ -29,15 +29,15 @@ service cloud.firestore {
       return /databases/$(database)/documents/settlements/$(id);
     }
 
-    // Người nợ khoản `key` (me) xác nhận luôn khoản đó như phần bù trừ của một lần tất toán gộp: chỉ khi trong
-    // cùng lần ghi, chính mình chuyển lần tất toán `sid` từ chờ sang CONFIRMED, người lập là người được trả
-    // của khoản, và khoản nằm trong debtKeys của lần đó. Tức là người được trả đã đồng ý trừ khoản này
-    // vào số họ chuyển, còn mình xác nhận đã nhận số ròng.
-    function offsetBy(sid, key, creditorId) {
+    // Đóng khoản `key` nhờ một lần tất toán: chỉ trong lần ghi chuyển lần tất toán `sid` từ OPEN sang CONFIRMED
+    // (tức mọi người trong đó đã xác nhận, xem match /settlements), người ghi ở trong lần đó, khoản nằm trong
+    // debtKeys, và cả người nợ lẫn người được trả của khoản đều ở trong lần đó (nên cả hai đã xác nhận).
+    function settledBy(sid, key, debtorId, creditorId) {
       let before = get(settlementPath(sid)).data;
       let after = getAfter(settlementPath(sid)).data;
-      return before.status == 'MARKED_PAID' && after.status == 'CONFIRMED'
-        && after.toId == me() && after.fromId == creditorId && key in after.debtKeys;
+      return before.status == 'OPEN' && after.status == 'CONFIRMED'
+        && me() in after.memberIds && key in after.debtKeys
+        && debtorId in after.memberIds && creditorId in after.memberIds;
     }
 
     function inBill(bill) {
@@ -173,11 +173,11 @@ service cloud.firestore {
             )
           )
           || (
-            // Bù trừ khi tất toán gộp (xem offsetBy).
-            me() == request.resource.data.debtorId
-            && request.resource.data.status == 'CONFIRMED'
-            && (resource == null || resource.data.status in ['PENDING', 'DISPUTED'])
-            && offsetBy(request.resource.data.settlementId, key, billOf(request.resource.data.billId).payerId)
+            // Tất toán: người xác nhận cuối đóng mọi khoản (xem settledBy).
+            request.resource.data.status == 'CONFIRMED'
+            && (resource == null || resource.data.status != 'CONFIRMED')
+            && settledBy(request.resource.data.settlementId, key, request.resource.data.debtorId,
+                         billOf(request.resource.data.billId).payerId)
           )
         );
 
@@ -189,33 +189,67 @@ service cloud.firestore {
         && (resource.data.status != 'CONFIRMED' || !existsAfter(billPath(resource.data.billId)));
     }
 
-    // ---------------------------------------------------------------- tất toán gộp
+    // ---------------------------------------------------------------- tất toán
 
-    // fromId chuyển amount cho toId để trả hết các khoản hai chiều trong lines/debtKeys. Chỉ hai người thấy;
-    // người chuyển lập (ở trạng thái chờ), người nhận xác nhận hoặc báo chưa nhận được. Không xoá.
+    // Một lần tất toán (hai hoặc nhiều người): các khoản trong lines/debtKeys được trả bằng các lần chuyển trong
+    // transfers. Chỉ người trong lần đó thấy. Mỗi người xác nhận phần của mình đúng một lần (thêm chính mình vào
+    // approvedBy); lần xác nhận cuối chuyển sang CONFIRMED và đóng mọi khoản. Ai trong đó cũng huỷ được khi còn
+    // mở. Số tiền không kiểm ở đây: app của từng người kiểm phần của mình trước khi xác nhận. Không xoá.
     match /settlements/{id} {
       allow get: if signedIn() && (resource == null || me() in resource.data.memberIds);
       allow list: if signedIn() && me() in resource.data.memberIds;
       allow create: if signedIn()
-        && request.resource.data.keys().hasOnly(['fromId', 'toId', 'memberIds', 'amount', 'debtKeys', 'lines',
-                                                  'status', 'createdAt', 'updatedAt'])
-        && request.resource.data.fromId == me()
-        && request.resource.data.toId is string && request.resource.data.toId != me()
-        && request.resource.data.memberIds == [me(), request.resource.data.toId]
-        && get(/databases/$(database)/documents/users/$(request.resource.data.toId)).data.guest == false
-        && request.resource.data.status == 'MARKED_PAID'
-        && request.resource.data.amount is int && request.resource.data.amount >= 0
+        && request.resource.data.keys().hasOnly(['createdBy', 'memberIds', 'transfers', 'debtKeys', 'lines',
+                                                  'approvedBy', 'status', 'cancelledBy', 'cancelReason',
+                                                  'createdAt', 'updatedAt'])
+        && request.resource.data.createdBy == me()
+        && request.resource.data.memberIds is list
+        && me() in request.resource.data.memberIds
+        && request.resource.data.memberIds.size() >= 2 && request.resource.data.memberIds.size() <= 8
+        && request.resource.data.memberIds.toSet().size() == request.resource.data.memberIds.size()
+        && request.resource.data.transfers is list && request.resource.data.transfers.size() <= 8
         && request.resource.data.debtKeys is list
-        && request.resource.data.debtKeys.size() > 0 && request.resource.data.debtKeys.size() <= 30
+        && request.resource.data.debtKeys.size() > 0 && request.resource.data.debtKeys.size() <= 40
         && request.resource.data.lines is list && request.resource.data.lines.size() == request.resource.data.debtKeys.size()
+        && (request.resource.data.approvedBy == [] || request.resource.data.approvedBy == [me()])
+        && request.resource.data.status == 'OPEN'
+        && request.resource.data.cancelledBy == null && request.resource.data.cancelReason == null
         && request.resource.data.createdAt is int && request.resource.data.updatedAt is int;
       allow update: if signedIn()
-        && resource.data.toId == me()
-        && resource.data.status == 'MARKED_PAID'
-        && request.resource.data.status in ['CONFIRMED', 'DISPUTED']
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
-        && request.resource.data.updatedAt is int;
+        && me() in resource.data.memberIds
+        && resource.data.status == 'OPEN'
+        && request.resource.data.updatedAt is int
+        && (
+          (
+            // Xác nhận phần của mình; người cuối chuyển sang CONFIRMED.
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['approvedBy', 'status', 'updatedAt'])
+            && !(me() in resource.data.approvedBy)
+            && request.resource.data.approvedBy == resource.data.approvedBy.concat([me()])
+            && request.resource.data.status in ['OPEN', 'CONFIRMED']
+            && (request.resource.data.status == 'CONFIRMED')
+                 == (request.resource.data.approvedBy.toSet() == resource.data.memberIds.toSet())
+          )
+          || (
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['status', 'cancelledBy', 'cancelReason', 'updatedAt'])
+            && request.resource.data.status == 'CANCELLED'
+            && request.resource.data.cancelledBy == me()
+            && request.resource.data.cancelReason in ['CANCELLED', 'NOT_RECEIVED']
+          )
+        );
       allow delete: if false;
+    }
+
+    // Các khoản còn mở của uid, cho những người uid có nợ qua lại đọc (để lập tất toán chung qua người thứ ba).
+    match /debtSummaries/{uid} {
+      allow get: if signedIn() && (uid == me() || resource == null || me() in resource.data.counterparties);
+      allow list: if false;
+      allow create, update: if signedIn() && uid == me()
+        && request.resource.data.keys().hasOnly(['counterparties', 'lines', 'updatedAt'])
+        && request.resource.data.counterparties is list && request.resource.data.counterparties.size() <= 200
+        && request.resource.data.lines is list && request.resource.data.lines.size() <= 300
+        && request.resource.data.updatedAt is int;
+      allow delete: if signedIn() && uid == me();
     }
 
     // ---------------------------------------------------------------- hộp thư

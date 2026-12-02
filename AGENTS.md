@@ -52,7 +52,7 @@ src/app (screens)  →  src/state (AppContext)  →  src/data (repositories)  �
 
 ### 4. Firestore gotchas (learned the hard way — tests cover them)
 
-- Rules cannot prove access for a query unless the query constrains the field the rule reads: `bills` **must** be queried with `where('memberIds','array-contains',uid)`, `debtStatuses` with `where('billId','==',id)`, `settlements` with `where('memberIds','array-contains',uid)`.
+- Rules cannot prove access for a query unless the query constrains the field the rule reads: `bills` **must** be queried with `where('memberIds','array-contains',uid)`, `debtStatuses` with `where('billId','==',id)`, `settlements` with `where('memberIds','array-contains',uid)`. `debtSummaries` are read one document at a time (no list).
 - A bill's status listener must only start once the bill document is confirmed by the server (`!metadata.hasPendingWrites`), and the bills listener needs `includeMetadataChanges: true`. See `watchSnapshot.ts`.
 - Reading a document that does not exist must not error in rules (`resource == null ||`), otherwise "not found" turns into `permission-denied`.
 - No `undefined` in documents; use `null`.
