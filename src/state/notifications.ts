@@ -63,11 +63,13 @@ export async function canPost(): Promise<boolean> {
 }
 
 /** Bấm thông báo → gọi onTap với dữ liệu đính kèm. Trả hàm huỷ đăng ký. */
-export function onNotificationTap(onTap: (data: { billId?: string | null; debtKey?: string | null }) => void): () => void {
+export type TapData = { billId?: string | null; debtKey?: string | null; fromId?: string | null };
+
+export function onNotificationTap(onTap: (data: TapData) => void): () => void {
   const n = load();
   if (!n) return () => undefined;
   const sub = n.addNotificationResponseReceivedListener((r) => {
-    onTap(r.notification.request.content.data as { billId?: string | null; debtKey?: string | null });
+    onTap(r.notification.request.content.data as TapData);
   });
   return () => sub.remove();
 }
@@ -96,7 +98,7 @@ export function useInboxNotifications(userId: string | null, snapshot: AppSnapsh
         const n = load();
         if (!ok || !n) return;
         n.scheduleNotificationAsync({
-          content: { title: 'ChiaBill', body: e.message, data: { billId: e.billId, debtKey: e.debtKey } },
+          content: { title: 'ChiaBill', body: e.message, data: { billId: e.billId, debtKey: e.debtKey, fromId: e.fromId } },
           trigger: Platform.OS === 'android' ? { channelId: CHANNEL } : null,
         }).catch(() => undefined);
       });

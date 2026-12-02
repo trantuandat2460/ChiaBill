@@ -15,6 +15,10 @@ import {
 import {
   type Action,
   BillSpec,
+  Ledger,
+  type PairAction,
+  PairSettlement,
+  type DebtStatus,
   Money,
   PaymentStateMachine,
   type PaymentTarget,
@@ -33,6 +37,8 @@ import { watchSnapshot } from './watchSnapshot';
 
 /** Giới hạn một lần ghi (batch Firestore tối đa 500 thao tác; giữ nhỏ cho nhanh). */
 const MAX_FRIENDS_PER_CALL = 100;
+/** Số hoá đơn tối đa trong một transaction gộp: rules tra cứu tối đa 20 tài liệu mỗi transaction. */
+const PAIR_BILLS_PER_TX = 15;
 /** Số người tối đa trong một hoá đơn (khớp firestore.rules). */
 export const MAX_BILL_PEOPLE = 50;
 
@@ -378,6 +384,73 @@ export class FirebaseLedgerRepository implements LedgerRepository {
       });
       if (inbox) tx.set(inbox.ref, inbox.data);
     });
+  }
+
+  async applyPairAction(otherId: string, action: PairAction, actorId: string): Promise<number> {
+    if (otherId === actorId) return fail('Không gộp nợ với chính mình.');
+    const other = (await this.userNow(otherId)) ?? fail('Tài khoản không còn.');
+
+    // Dựng sổ nợ chỉ từ các hoá đơn có cả hai người, với trạng thái mới nhất trên server.
+    const q = await getDocs(query(collection(this.db, 'bills'), where('memberIds', 'array-contains', actorId)));
+    const bills = q.docs.map(billFrom).filter((b) => b.memberIds.includes(otherId));
+    const statuses = new Map<string, DebtStatus>();
+    for (const b of bills) {
+      for (const s of await this.statusesOfBillNow(b.id)) {
+        const st = parseDebtStatus(s.status);
+        if (st) statuses.set(s.key, st);
+      }
+    }
+    const domainBills = bills.flatMap((b) => {
+      try {
+        return [toBill(b)];
+      } catch {
+        return [];
+      }
+    });
+    const pair = new Ledger(domainBills, statuses).pair(actorId, otherId);
+    const steps = PairSettlement.planPairAction(pair, action, { offset: !other.guest });
+    if (steps.length === 0) return fail('Không còn khoản nào cần làm với người này.');
+
+    const me = await this.nameOf(actorId);
+    const sum = (xs: typeof steps) => xs.reduce((s, x) => s + x.debt.amount, 0);
+    const confirmed = steps.filter((x) => x.to === 'CONFIRMED');
+    const offset = steps.filter((x) => x.action === 'MARK_PAID' && action === 'SETTLE');
+    let message: string;
+    if (action === 'PAY') {
+      message =
+        `${me} báo đã chuyển ${Money.format(-pair.net)} cho bạn, gộp ${steps.length} khoản` +
+        (pair.theyOweTotal > 0 ? `, đã trừ ${Money.format(pair.theyOweTotal)} bạn nợ ${me}` : '') +
+        '. Mở để xác nhận.';
+    } else if (action === 'SETTLE') {
+      message =
+        offset.length > 0
+          ? `${me} xác nhận đã nhận ${Money.format(Math.max(0, sum(confirmed) - sum(offset)))} và bù trừ ${Money.format(sum(offset))} ${me} nợ bạn. Mở để xác nhận bù trừ.`
+          : `${me} đã xác nhận nhận ${Money.format(sum(confirmed))} (${confirmed.length} khoản). Xong các khoản giữa hai bạn.`;
+    } else {
+      message = `${me} báo chưa nhận được ${Money.format(sum(steps))} bạn báo đã chuyển. Kiểm tra lại giao dịch.`;
+    }
+    const [inbox] = await this.inboxDocs(actorId, [{ to: otherId, message }]);
+
+    // Chia theo cụm hoá đơn; mỗi cụm một transaction: đọc lại trạng thái, đúng như lúc lập kế hoạch mới ghi.
+    const billIds = [...new Set(steps.map((x) => x.debt.billId))];
+    for (let i = 0; i < billIds.length; i += PAIR_BILLS_PER_TX) {
+      const chunk = new Set(billIds.slice(i, i + PAIR_BILLS_PER_TX));
+      const part = steps.filter((x) => chunk.has(x.debt.billId));
+      const last = i + PAIR_BILLS_PER_TX >= billIds.length;
+      await runTransaction(this.db, async (tx) => {
+        const refs = part.map((x) => this.ref('debtStatuses', x.debt.key));
+        const cur = await Promise.all(refs.map((r) => tx.get(r)));
+        part.forEach((x, k) => {
+          const now = parseDebtStatus(cur[k].exists() ? String(cur[k].data()?.status) : undefined) ?? 'PENDING';
+          if (now !== x.from) fail('Có khoản vừa được người kia cập nhật. Mở lại màn này rồi thử lại.');
+        });
+        part.forEach((x, k) => {
+          tx.set(refs[k], { billId: x.debt.billId, debtorId: x.debt.debtorId, status: x.to, updatedAt: this.now() });
+        });
+        if (last && inbox) tx.set(inbox.ref, inbox.data);
+      });
+    }
+    return steps.length;
   }
 
   async sendReminder(

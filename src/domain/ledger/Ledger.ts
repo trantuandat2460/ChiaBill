@@ -2,6 +2,7 @@ import type { Bill } from '../model/Bill';
 import type { SplitResult } from '../model/SplitResult';
 import { type Debt, type DebtStatus, debtKeyOf, isOpen } from '../model/types';
 import { split } from '../split/SplitEngine';
+import { type PairBalance, pairWith, pairsOf } from './PairSettlement';
 
 /**
  * Sổ nợ của toàn bộ dữ liệu: từ hoá đơn + trạng thái khoản nợ suy ra khoản nợ và số dư.
@@ -85,5 +86,21 @@ export class Ledger {
   /** Số khoản chưa xác nhận của một hoá đơn. */
   openDebtCount(billId: string): number {
     return this.debtsOfBill(billId).filter((d) => isOpen(d.status)).length;
+  }
+
+  /** Các khoản còn mở của userId, gộp theo từng người qua mọi hoá đơn (bù trừ hai chiều). */
+  pairs(userId: string): PairBalance[] {
+    return pairsOf(this.debtList, userId);
+  }
+
+  pair(userId: string, otherId: string): PairBalance {
+    return pairWith(this.debtList, userId, otherId);
+  }
+
+  /** Mọi khoản (kể cả đã xong) giữa hai người, hai chiều. */
+  debtsBetween(a: string, b: string): Debt[] {
+    return this.debtList.filter(
+      (d) => (d.debtorId === a && d.creditorId === b) || (d.debtorId === b && d.creditorId === a),
+    );
   }
 }

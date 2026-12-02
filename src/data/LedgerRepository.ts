@@ -1,5 +1,5 @@
 import type { BillSpec, Category, PaymentTarget } from '@/domain';
-import type { Action } from '@/domain';
+import type { Action, PairAction } from '@/domain';
 import type { AppSnapshot } from './AppSnapshot';
 import type { UserRecord } from './records';
 
@@ -84,6 +84,13 @@ export interface LedgerRepository {
 
   /** Áp dụng một bước của máy trạng thái thanh toán; kiểm quyền theo vai trò của actor. */
   applyDebtAction(debtKey: string, action: Action, actorId: string): Promise<void>;
+
+  /**
+   * Thao tác gộp cho mọi khoản còn mở giữa actor và otherId qua mọi hoá đơn (xem PairSettlement):
+   * PAY = mình chuyển số ròng; SETTLE = mình đã nhận số ròng, bù trừ phần mình nợ; DISPUTE = chưa nhận được.
+   * Mỗi khoản vẫn đi đúng máy trạng thái; người kia nhận một thông báo gộp. Trả số khoản đã đổi.
+   */
+  applyPairAction(otherId: string, action: PairAction, actorId: string): Promise<number>;
 
   /** Gửi nhắc (không đổi trạng thái). */
   sendReminder(

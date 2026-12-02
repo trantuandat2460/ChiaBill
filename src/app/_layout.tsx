@@ -31,6 +31,9 @@ function Gate() {
         router.push({ pathname: "/debt/[key]", params: { key: d.debtKey } });
       else if (d.billId)
         router.push({ pathname: "/bill/[id]", params: { id: d.billId } });
+      // Thông báo gộp nợ / nhắc chung: mở màn gộp nợ với người gửi.
+      else if (d.fromId)
+        router.push({ pathname: "/person/[id]", params: { id: d.fromId } });
     });
   }, []);
 
@@ -64,6 +67,7 @@ function Gate() {
           <Stack.Screen name="bill/[id]" options={{ title: "Hoá đơn" }} />
           <Stack.Screen name="bill/edit" options={{ title: "Hoá đơn" }} />
           <Stack.Screen name="debt/[key]" options={{ title: "Khoản nợ" }} />
+          <Stack.Screen name="person/[id]" options={{ title: "Gộp khoản nợ" }} />
           <Stack.Screen name="qr-setup" options={{ title: "QR nhận tiền" }} />
         </Stack.Protected>
       </Stack>

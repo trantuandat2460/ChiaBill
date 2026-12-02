@@ -196,6 +196,14 @@ export default function DebtDetail() {
         </View>
       )}
 
+      {role !== 'OTHER' && isOpen(st) && (
+        <Button
+          kind="outline"
+          title={`Gộp mọi khoản với ${role === 'DEBTOR' ? creditor : debtor}`}
+          onPress={() => router.push({ pathname: '/person/[id]', params: { id: role === 'DEBTOR' ? d.creditorId : d.debtorId } })}
+        />
+      )}
+
       <Button kind="text" title={showPayload ? 'Ẩn chuỗi VietQR' : 'Xem chuỗi VietQR (chi tiết kỹ thuật)'} onPress={() => setShowPayload(!showPayload)} />
       {showPayload && (
         <Card>

@@ -388,6 +388,42 @@ describe('hoá đơn và khoản nợ', () => {
   });
 });
 
+describe('gộp nợ theo người', () => {
+  it('trả số ròng một lần, người nhận xác nhận và bù trừ, người trả xác nhận bù trừ', async () => {
+    const { dat, minh } = await dalat();
+    // Đạt trả 200k chia 2 → Minh nợ Đạt 100k; Minh trả 300k chia 2 → Đạt nợ Minh 150k
+    const a = await newBill(dat, 'Lẩu', equal(dat.id, 200_000, [dat.id, minh.id]), [minh]);
+    const b = await newBill(minh, 'Xe', equal(minh.id, 300_000, [minh.id, dat.id]), [dat]);
+    let s = await dat.until((x) => x.ledger().pair(dat.id, minh.id).net === -50_000, 'cặp Đạt-Minh');
+    expect(s.ledger().pairs(dat.id).find((p) => p.otherId === minh.id)?.iOwe.map((d) => d.billId)).toEqual([b]);
+
+    expect((await errorOf(dat.ledger.applyPairAction(minh.id, 'SETTLE', dat.id)))?.message).toBe(
+      'Không còn khoản nào cần làm với người này.',
+    );
+    expect(await dat.ledger.applyPairAction(minh.id, 'PAY', dat.id)).toBe(1);
+    const toMinh = await minh.until((x) => x.inboxOf(minh.id).some((m) => m.message.includes('gộp 1 khoản')));
+    expect(toMinh.inboxOf(minh.id)[0].message).toBe('Đạt báo đã chuyển 50.000đ cho bạn, gộp 1 khoản, đã trừ 100.000đ bạn nợ Đạt. Mở để xác nhận.');
+
+    expect(await minh.ledger.applyPairAction(dat.id, 'SETTLE', minh.id)).toBe(2);
+    s = await dat.until((x) => x.ledger().debt(`${a}:${minh.id}`)?.status === 'MARKED_PAID', 'bù trừ');
+    expect(s.ledger().debt(`${b}:${dat.id}`)?.status).toBe('CONFIRMED');
+
+    expect(await dat.ledger.applyPairAction(minh.id, 'SETTLE', dat.id)).toBe(1);
+    s = await dat.until((x) => x.ledger().pairs(dat.id).every((p) => p.otherId !== minh.id), 'xong cặp');
+    expect(s.ledger().debt(`${a}:${minh.id}`)?.status).toBe('CONFIRMED');
+  });
+
+  it('chưa nhận được: các khoản đã báo chuyển thành DISPUTED, người khác không thao tác được', async () => {
+    const { dat, minh, lan } = await dalat();
+    await newBill(minh, 'Xe', equal(minh.id, 300_000, [minh.id, dat.id]), [dat]);
+    await dat.ledger.applyPairAction(minh.id, 'PAY', dat.id);
+    await minh.until((x) => x.ledger().pair(minh.id, dat.id).theyOwe.every((d) => d.status === 'MARKED_PAID'));
+    expect(await minh.ledger.applyPairAction(dat.id, 'DISPUTE', minh.id)).toBe(1);
+    await dat.until((x) => x.ledger().pair(dat.id, minh.id).iOwe.every((d) => d.status === 'DISPUTED'));
+    expect((await errorOf(lan.ledger.applyPairAction(minh.id, 'PAY', lan.id)))?.message).toBe('Không còn khoản nào cần làm với người này.');
+  });
+});
+
 describe('hộp thư', () => {
   it('chỉ đọc được thư của mình', async () => {
     const a = await newUser('Đạt');

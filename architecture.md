@@ -34,7 +34,7 @@ src/domain/
   model/    types.ts (DebtStatus, Category, Debt, ShareLine), Money, BillSpec, Bill, SplitResult,
             ReceiptScan (validates what the model read from a receipt photo)
   split/    SplitEngine (split, check, equal)
-  ledger/   Ledger, PaymentStateMachine
+  ledger/   Ledger, PaymentStateMachine, PairSettlement (per-person netting across bills)
   qr/       Tlv, Crc16, VietQrCodec, TransferContent, PaymentTarget, BankDirectory, QrError
   user/     PhoneNumber, RecoveryCode
 src/data/
@@ -51,7 +51,7 @@ src/data/
 src/state/          AppContext, notifications
 src/ui/             theme, components, RecoveryCodeModal, bill/billDraft (people, guests, applyReceipt), bill/billStatus, bill/ReceiptScanCard
 src/app/            login, forgot-password, (tabs)/{index,debts,friends,profile},
-                    bill/[id], bill/edit, debt/[key], qr-setup
+                    bill/[id], bill/edit, debt/[key], person/[id], qr-setup
 ```
 
 ### 3.1 Screens → functional requirements
@@ -62,7 +62,7 @@ src/app/            login, forgot-password, (tabs)/{index,debts,friends,profile}
 | `(tabs)/index` (bills, newest first; totals) | FR2, FR8 |
 | `(tabs)/friends` | FR22 |
 | `bill/edit` (people: friends / phone / guests), `bill/[id]` | FR2, FR4, FR5, FR6, FR7, FR20, FR22 |
-| `(tabs)/debts`, `debt/[key]` | FR11, FR12, FR16, FR18, FR19 |
+| `(tabs)/debts` (one row per person, netted), `person/[id]`, `debt/[key]` | FR10, FR11, FR12, FR16, FR18, FR19 |
 | `(tabs)/profile`, `qr-setup` | FR13, FR17, FR21 |
 
 ## 4. Firestore data model
@@ -102,6 +102,18 @@ There is no VAT, service fee or rounding step (removed to keep the app simple; v
 ## 7. Ledger
 
 `Ledger(bills, statuses)` derives debts (payer = creditor) and per-bill or overall totals (`owedTo`, `owedBy`, `openDebtCount`). There is no group-wide settlement plan any more: each debt is paid to that bill's payer. `PaymentStateMachine` is unchanged; its transitions are also encoded in the rules and applied inside a Firestore transaction so two taps cannot skip a state.
+
+### 7.1 Per-person netting (`PairSettlement`)
+
+`Ledger.pairs(me)` groups every open debt by the other person across all bills: `iOwe`, `theyOwe`, `net = theyOwe − iOwe`. The *Khoản nợ* tab shows one row per person with the net amount; `person/[id]` shows one VietQR for `|net|` (content `CB GOP <n> KHOAN <name>`).
+
+Settling a pair never confirms a debt on someone else's behalf; every debt still moves through `PaymentStateMachine`, so the rules are unchanged. `LedgerRepository.applyPairAction(otherId, action, actorId)`:
+
+1. `PAY` (net payer, `net ≤ 0`): marks all my `PENDING`/`DISPUTED` debts to them `MARKED_PAID`.
+2. `SETTLE` (receiver, `net ≥ 0`): confirms their debts to me and marks my own debts to them `MARKED_PAID` as the offset (no offset for a guest, who cannot confirm).
+3. The first payer `SETTLE`s again to confirm the offset. `DISPUTE` sends their `MARKED_PAID` debts to `DISPUTED`.
+
+Example: A owes B 150k + 45k, B owes A 100k → A transfers 95k and taps *Tôi đã chuyển*; B taps *Đã nhận* (confirms 195k, offsets 100k); A taps *Xác nhận, xong*. Writes are chunked at 15 bills per transaction (rules allow 20 `get`s per request); each chunk re-reads the statuses and aborts if the other person changed one meanwhile. One inbox message per action.
 
 ## 8. VietQR
 

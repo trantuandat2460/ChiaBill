@@ -26,4 +26,9 @@ export function forDebt(billId: string, debtorName: string): string {
   return sanitize('CB ' + code + ' ' + debtorName);
 }
 
-export const TransferContent = { toAscii, sanitize, forDebt };
+/** Nội dung khi trả gộp nhiều khoản cho một người, vd "CB GOP 3 KHOAN DAT". */
+export function forPair(debtCount: number, debtorName: string): string {
+  return sanitize(`CB GOP ${debtCount} KHOAN ${debtorName}`);
+}
+
+export const TransferContent = { toAscii, sanitize, forDebt, forPair };

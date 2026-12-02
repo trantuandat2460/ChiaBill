@@ -94,7 +94,11 @@ export default function Profile() {
                 pathname: "/debt/[key]",
                 params: { key: e.debtKey as string },
               })
-          : undefined,
+          : !e.billId && !e.debtKey && e.fromId !== me && s.user(e.fromId)
+            ? () =>
+                // Tin gộp nợ hoặc nhắc chung: mở màn gộp nợ với người gửi.
+                router.push({ pathname: "/person/[id]", params: { id: e.fromId } })
+            : undefined,
     }));
 
   return (

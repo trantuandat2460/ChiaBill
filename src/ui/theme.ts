@@ -1,4 +1,4 @@
-import type { DebtStatus } from '@/domain';
+import type { DebtStatus, PairState } from '@/domain';
 
 /** Bảng màu giữ nguyên từ colors.xml của bản Android. */
 export const colors = {
@@ -66,5 +66,38 @@ export function statusColors(s: DebtStatus): PillColors {
       return PILL_ERR;
     default:
       return PILL_OWE;
+  }
+}
+
+/** Nhãn và màu cho tình trạng gộp nợ với một người (PairSettlement.pairState). */
+export function pairStateLabel(s: PairState): string {
+  switch (s) {
+    case 'TO_PAY':
+      return 'Chưa trả';
+    case 'WAITING':
+      return 'Chờ xác nhận';
+    case 'TO_CONFIRM':
+      return 'Cần bạn xác nhận';
+    case 'TO_COLLECT':
+      return 'Chưa trả';
+    case 'DISPUTED':
+      return 'Chưa nhận được';
+    case 'EVEN':
+      return 'Bù trừ hết';
+  }
+}
+
+export function pairStateColors(s: PairState): PillColors {
+  switch (s) {
+    case 'TO_PAY':
+    case 'TO_COLLECT':
+      return PILL_OWE;
+    case 'WAITING':
+    case 'TO_CONFIRM':
+      return PILL_WARN;
+    case 'DISPUTED':
+      return PILL_ERR;
+    case 'EVEN':
+      return PILL_NEUTRAL;
   }
 }
